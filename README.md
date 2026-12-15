@@ -1,6 +1,6 @@
 # ExtenderApp.Serialization
 
-面向 .NET 8 的二进制序列化库，使用 .NET 自带的 `System.Buffers`。默认入口可直接读写完整数据帧。需要独立的格式化器、版本兼容策略或资源限制时，创建专属实例。
+支持 .NET 8 和 .NET 10 的二进制序列化库，使用 .NET 自带的 `System.Buffers`。默认入口可直接读写完整数据帧。需要独立的格式化器、版本兼容策略或资源限制时，创建专属实例。
 
 **升级提示**　`BinarySerialization.CreateDefault()` 现在写入带 `EAS!` 帧头的 V2 数据，旧程序不能直接读取。已有存档请先阅读[兼容与迁移指南](docs/versioning.md)，保留旧数据副本和原始模型。旧版构造函数 `new BinarySerialization(BinaryFormatterResolver)` 仍然读写旧格式。
 
@@ -10,7 +10,7 @@
 
 ## 构建和引用
 
-目标框架为 `net8.0`。使用支持 C# 12 的 .NET SDK 和 .NET 8 运行时。下面的项目级命令也适用于不支持 `.slnx` 的 SDK。
+库和测试均以 `net8.0` 和 `net10.0` 为目标。构建两套产物请使用 .NET 10 或更新的 SDK，运行完整测试需要同时安装 .NET 8 和 .NET 10 运行时。下面的测试命令默认运行两套测试；如需只验证一个目标，可加 `-f net8.0` 或 `-f net10.0`。
 
 ```sh
 dotnet restore test/ExtenderApp.Serialization.Tests/ExtenderApp.Serialization.Tests.csproj
