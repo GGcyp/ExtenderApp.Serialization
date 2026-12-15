@@ -1,9 +1,14 @@
-﻿using ExtenderApp.Buffer;
+using System.Buffers;
 using ExtenderApp.Serialization;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization.Formatters
 {
+    internal interface ILegacyVersionManager
+    {
+        void AddFormatter(object formatter);
+    }
+
     /// <summary>
     /// 版本化数据格式化器管理器，用于管理不同版本的 <see cref="VersionData{T}"/> 序列化/反序列化逻辑
     /// </summary>
@@ -12,7 +17,7 @@ namespace ExtenderApp.Serialization.Formatters
     /// 1. 继承自 <see cref="ResolverFormatter{VersionData{T}}"/>，提供基础的格式化器解析功能
     /// 2. 内部维护格式化器列表，按版本号排序以确保使用正确的格式化器
     /// </remarks>
-    internal sealed class VersionDataFormatterManager<T> : ResolverFormatter<VersionData<T>>
+    internal sealed class VersionDataFormatterManager<T> : ResolverFormatter<VersionData<T>>, ILegacyVersionManager
     {
         private readonly BinaryFormatter<Version> _version;
 
@@ -99,7 +104,7 @@ namespace ExtenderApp.Serialization.Formatters
         }
 
         ///<inheritdoc/>
-        public override sealed VersionData<T> Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed VersionData<T> Deserialize(ref SequenceReader<byte> reader)
         {
             var version = _version.Deserialize(ref reader);
             if (version == null)
@@ -127,7 +132,7 @@ namespace ExtenderApp.Serialization.Formatters
         }
 
         ///<inheritdoc/>
-        public T Deserialize(ref BinaryReaderAdapter reader, Version version)
+        public T Deserialize(ref SequenceReader<byte> reader, Version version)
         {
             if (version == null)
             {
@@ -173,7 +178,7 @@ namespace ExtenderApp.Serialization.Formatters
         }
 
         ///<inheritdoc/>
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, VersionData<T> value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, VersionData<T> value)
         {
             if (Formatters.Count == 0)
             {
@@ -182,7 +187,7 @@ namespace ExtenderApp.Serialization.Formatters
 
             if (value.IsEmpty)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
@@ -191,10 +196,10 @@ namespace ExtenderApp.Serialization.Formatters
             {
                 throw new ArgumentNullException($"格式化器版本不能为空 {typeof(T).FullName}");
             }
-            _version.Serialize(ref writer, version);
+            _version.Serialize(writer, version);
 
             var formatter = GetFormatter(version);
-            formatter.Serialize(ref writer, value.Data);
+            formatter.Serialize(writer, value.Data);
         }
 
         ///<inheritdoc/>
@@ -223,7 +228,7 @@ namespace ExtenderApp.Serialization.Formatters
         }
 
         ///<inheritdoc/>
-        public void Serialize(ref BinaryWriterAdapter writer, T value)
+        public void Serialize(IBufferWriter<byte> writer, T value)
         {
             if (Formatters.Count == 0)
             {
@@ -236,8 +241,8 @@ namespace ExtenderApp.Serialization.Formatters
             {
                 throw new ArgumentNullException($"格式化器版本不能为空 {typeof(T).FullName}");
             }
-            _version.Serialize(ref writer, version);
-            formatter.Serialize(ref writer, value);
+            _version.Serialize(writer, version);
+            formatter.Serialize(writer, value);
         }
 
         ///<inheritdoc/>
@@ -250,7 +255,7 @@ namespace ExtenderApp.Serialization.Formatters
         }
 
         ///<inheritdoc/>
-        public void Serialize(ref BinaryWriterAdapter writer, T value, Version version)
+        public void Serialize(IBufferWriter<byte> writer, T value, Version version)
         {
             if (Formatters.Count == 0)
             {
@@ -264,13 +269,13 @@ namespace ExtenderApp.Serialization.Formatters
 
             if (EqualityComparer<T>.Default.Equals(value, default))
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
             BinaryFormatter<T> formatter = GetFormatter(version);
-            _version.Serialize(ref writer, version);
-            formatter.Serialize(ref writer, value);
+            _version.Serialize(writer, version);
+            formatter.Serialize(writer, value);
         }
 
         ///<inheritdoc/>

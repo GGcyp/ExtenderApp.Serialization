@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -22,32 +22,34 @@ namespace ExtenderApp.Serialization.Formatters
                 return Memory<byte>.Empty;
             }
 
-            if (TryReadMapHeader(ref reader))
+            if (!TryReadMapHeader(ref reader))
             {
                 ThrowOperationException("Memory<Byte> 数据格式错误，无法反序列化");
             }
 
             int length = _int.Deserialize(ref reader);
+            if (length < 0 || length > reader.Remaining) throw new InvalidDataException();
             byte[] buffer = new byte[length];
-            reader.TryRead(buffer);
+            if (!reader.TryRead(buffer)) throw new EndOfStreamException();
             return new Memory<byte>(buffer);
         }
 
-        public override sealed Memory<byte> Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed Memory<byte> Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
                 return Memory<byte>.Empty;
             }
 
-            if (TryReadMapHeader(ref reader))
+            if (!TryReadMapHeader(ref reader))
             {
                 ThrowOperationException("Memory<Byte> 数据格式错误，无法反序列化");
             }
 
             int length = _int.Deserialize(ref reader);
+            if (length < 0 || length > reader.Remaining) throw new InvalidDataException();
             byte[] buffer = new byte[length];
-            reader.TryRead(buffer);
+            if (!reader.TryRead(buffer)) throw new EndOfStreamException();
             return new Memory<byte>(buffer);
         }
 
@@ -64,16 +66,16 @@ namespace ExtenderApp.Serialization.Formatters
             writer.Write(value.Span);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, Memory<byte> value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, Memory<byte> value)
         {
             if (value.IsEmpty || value.Length == 0)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            WriteMapHeader(ref writer);
-            _int.Serialize(ref writer, value.Length);
+            WriteMapHeader(writer);
+            _int.Serialize(writer, value.Length);
             writer.Write(value.Span);
         }
 
@@ -84,7 +86,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return NilLength;
             }
 
-            return _int.GetLength(value.Length) + value.Length;
+            return 1 + _int.GetLength(value.Length) + value.Length;
         }
     }
 }

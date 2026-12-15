@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -26,19 +26,19 @@ namespace ExtenderApp.Serialization.Formatters
             _int = GetFormatter<int>();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, T[]? value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, T[]? value)
         {
             if (value == null || value == Array.Empty<T>())
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
             }
             else
             {
-                WriteArrayHeader(ref writer);
-                _int.Serialize(ref writer, value.Length);
+                WriteArrayHeader(writer);
+                _int.Serialize(writer, value.Length);
                 for (int i = 0; i < value.Length; i++)
                 {
-                    _t.Serialize(ref writer, value[i]);
+                    _t.Serialize(writer, value[i]);
                 }
             }
         }
@@ -60,7 +60,7 @@ namespace ExtenderApp.Serialization.Formatters
             }
         }
 
-        public override sealed T[]? Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed T[]? Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -78,6 +78,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return Array.Empty<T>();
             }
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var array = new T[len];
             for (int i = 0; i < array.Length; i++)
             {
@@ -104,6 +105,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return Array.Empty<T>();
             }
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var array = new T[len];
             for (int i = 0; i < array.Length; i++)
             {
@@ -114,7 +116,7 @@ namespace ExtenderApp.Serialization.Formatters
 
         public override sealed long GetLength(T[]? value)
         {
-            if (value == null)
+            if (value == null || value == Array.Empty<T>())
             {
                 return NilLength;
             }

@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -27,21 +27,21 @@ namespace ExtenderApp.Serialization.Formatters
             _int = resolver.GetFormatter<int>();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, TCollection value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, TCollection value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
             var count = value.Count;
-            WriteArrayHeader(ref writer);
-            _int.Serialize(ref writer, count);
+            WriteArrayHeader(writer);
+            _int.Serialize(writer, count);
 
             foreach (T item in value)
             {
-                _t.Serialize(ref writer, item);
+                _t.Serialize(writer, item);
             }
         }
 
@@ -63,7 +63,7 @@ namespace ExtenderApp.Serialization.Formatters
             }
         }
 
-        public override sealed TCollection Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed TCollection Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -77,6 +77,7 @@ namespace ExtenderApp.Serialization.Formatters
 
             var len = _int.Deserialize(ref reader);
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var result = Create(len);
             for (int i = 0; i < len; i++)
             {
@@ -100,6 +101,7 @@ namespace ExtenderApp.Serialization.Formatters
 
             var len = _int.Deserialize(ref reader);
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var result = Create(len);
             for (int i = 0; i < len; i++)
             {

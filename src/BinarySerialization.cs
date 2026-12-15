@@ -1,185 +1,300 @@
-﻿using ExtenderApp.Buffer;
-using ExtenderApp.Buffer.ValueBuffers;
+using System.Buffers;
 using ExtenderApp.Serialization.Formatters;
 
-namespace ExtenderApp.Serialization
+namespace ExtenderApp.Serialization;
+
+/// <summary>独立的序列化环境。默认使用带帧头的 V2 协议。</summary>
+public sealed class BinarySerialization
 {
-    /// <summary>
-    /// 基于 <see cref="BinaryFormatterResolver" /> 的二进制序列化实现。
-    /// </summary>
-    public sealed class BinarySerialization
+    private readonly SerializationContext? _context;
+    private readonly BinaryFormatterResolver? _legacy;
+
+    /// <summary>保留旧版解析器的无帧读写行为。新代码请使用 CreateDefault 或 CreateBuilder。</summary>
+    public BinarySerialization(BinaryFormatterResolver binaryFormatterResolver)
+        => _legacy = binaryFormatterResolver ?? throw new ArgumentNullException(nameof(binaryFormatterResolver));
+
+    internal BinarySerialization(SerializationContext context, Action<BinaryFormatterStore>? legacyRead)
     {
-        /// <summary>
-        /// 二进制格式化器解析器
-        /// </summary>
-        private readonly BinaryFormatterResolver _resolver;
+        _context = context;
+        if (legacyRead is not null) _legacy = CreateLegacyResolver(legacyRead);
+    }
 
-        /// <summary>
-        /// 使用指定的 <see cref="BinaryFormatterResolver" /> 初始化 <see cref="BinarySerialization" /> 实例。
-        /// </summary>
-        /// <param name="binaryFormatterResolver"> 用于解析二进制格式化器的解析器。 </param>
-        public BinarySerialization(BinaryFormatterResolver binaryFormatterResolver)
+    private static BinaryFormatterResolver CreateLegacyResolver(Action<BinaryFormatterStore>? configure)
+    {
+        var store = BinaryFormatterStoreBootstrap.CreateStoreWithBuiltInFormatters();
+        configure?.Invoke(store);
+        return new BinaryFormatterResolver(store);
+    }
+
+    public static BinarySerialization CreateLegacy(Action<BinaryFormatterStore>? configure = null)
+        => new(CreateLegacyResolver(configure));
+    public static BinarySerialization CreateDefault() => new(SerializationContext.Default, null);
+    public static SerializationBuilder CreateBuilder() => new();
+
+    /// <summary>返回当前根类型的结构版本。0 表示没有 V2 结构版本包装。</summary>
+    public int GetCurrentVersion<T>() => _context?.Get<T>().Current ?? 0;
+    public bool CanReadVersion<T>(int version) => _context?.Get<T>().CanRead(version) == true;
+    public bool CanWriteVersion<T>(int version) => _context?.Get<T>().CanWrite(version) == true;
+
+    public byte[] Serialize<T>(T value) => Serialize(value, null);
+
+    public byte[] Serialize<T>(T value, int? targetVersion)
+    {
+        var sequence = Encode(value, targetVersion);
+        try
         {
-            _resolver = binaryFormatterResolver;
-        }
-
-        /// <summary>
-        /// 使用内置格式化器注册表创建一个默认配置的 <see cref="BinarySerialization" /> 实例（无需依赖注入容器）。
-        /// </summary>
-        /// <returns> 已配置了解析器并包含内置格式化器的 <see cref="BinarySerialization" /> 实例。 </returns>
-        public static BinarySerialization CreateDefault()
-        {
-            var store = BinaryFormatterStoreBootstrap.CreateStoreWithBuiltInFormatters();
-            var resolver = new BinaryFormatterResolver(store);
-            return new BinarySerialization(resolver);
-        }
-
-        #region Serialize
-
-        /// <summary>
-        /// 将指定值以二进制形式序列化到给定的 <see cref="SpanWriter{Byte}" /> 中。
-        /// </summary>
-        /// <typeparam name="T"> 要序列化的值的类型。 </typeparam>
-        /// <param name="writer"> 目标写入器（作为 <see cref="SpanWriter{Byte}" /> 引用传入）。 </param>
-        /// <param name="value"> 要序列化的值。 </param>
-        /// <exception cref="ArgumentNullException"> 当 <paramref name="writer" /> 的未写入空间为空时抛出。 </exception>
-        public void Serialize<T>(ref SpanWriter<byte> writer, T value)
-        {
-            if (writer.UnwrittenSpan.IsEmpty)
-                throw new ArgumentNullException(nameof(writer));
-
-            if (TryGetFormatter(out BinaryFormatter<T> formatter))
-            {
-                formatter.Serialize(ref writer, value);
-            }
-        }
-
-        /// <summary>
-        /// 将指定值序列化为字节数组。
-        /// </summary>
-        /// <typeparam name="T"> 要序列化的值的类型。 </typeparam>
-        /// <param name="value"> 要序列化的值。 </param>
-        /// <returns> 包含序列化结果的字节数组。 </returns>
-        public byte[] Serialize<T>(T value)
-        {
-            Serialize(value, out var buffer);
-            var result = buffer.ToArray();
-            buffer.TryRelease();
+            var header = _context is null ? 0 : Frame.Size;
+            int length = sequence.Written;
+            var result = new byte[checked(length + header)];
+            if (header != 0) Frame.Write(result, length);
+            sequence.WrittenSpan.CopyTo(result.AsSpan(header));
             return result;
         }
+        finally { sequence.Dispose(); }
+    }
 
-        /// <summary>
-        /// 将指定值以二进制形式序列化到给定的 <see cref="BinaryWriterAdapter" /> 中。
-        /// </summary>
-        /// <typeparam name="T"> 要序列化的值的类型。 </typeparam>
-        /// <param name="writer"> 目标写入适配器（作为引用传入）。 </param>
-        /// <param name="value"> 要序列化的值。 </param>
-        /// <exception cref="ArgumentNullException"> 当 <paramref name="writer" /> 为空时抛出。 </exception>
-        public void Serialize<T>(ref BinaryWriterAdapter writer, T value)
+    private PooledWriter Encode<T>(T value, int? target)
+    {
+        var sequence = new PooledWriter();
+        try
         {
-            if (writer.IsEmpty)
-                throw new ArgumentNullException(nameof(writer));
-
-            if (TryGetFormatter(out BinaryFormatter<T> formatter))
+            if (_context is null)
             {
-                formatter.Serialize(ref writer, value);
+                CheckLegacyTarget(target);
+                _legacy!.GetFormatter<T>().Serialize(sequence, value);
             }
-        }
-
-        /// <summary>
-        /// 将指定值序列化并输出到一个抽象缓冲区中。
-        /// </summary>
-        /// <typeparam name="T"> 要序列化的值的类型。 </typeparam>
-        /// <param name="value"> 要序列化的值。 </param>
-        /// <param name="buffer"> 输出的包含序列化数据的缓冲区。 </param>
-        public void Serialize<T>(T value, out AbstractBuffer<byte> buffer)
-        {
-            var sequence = FastSequence<byte>.GetBuffer();
-            BinaryWriterAdapter writer = new(sequence);
-            Serialize(ref writer, value);
-            buffer = sequence.ToBuffer();
-            sequence.TryRelease();
-        }
-
-        #endregion Serialize
-
-        #region Deserialize
-
-        /// <summary>
-        /// 从指定的 <see cref="SpanReader{Byte}" /> 中反序列化出类型为 <typeparamref name="T" /> 的值。
-        /// </summary>
-        /// <typeparam name="T"> 要反序列化的目标类型。 </typeparam>
-        /// <param name="reader"> 源读取器（作为引用传入）。 </param>
-        /// <returns> 反序列化得到的值，如果没有可用格式化器则返回类型默认值。 </returns>
-        public T Deserialize<T>(ref SpanReader<byte> reader)
-        {
-            if (TryGetFormatter(out BinaryFormatter<T> formatter))
+            else
             {
-                return formatter.Deserialize(ref reader);
+                var writer = new BinaryWriter(_context, sequence);
+                writer.WriteValue(value, target);
             }
-            return default!;
+            return sequence;
         }
-
-        /// <summary>
-        /// 从指定的 <see cref="BinaryReaderAdapter" /> 中反序列化出类型为 <typeparamref name="T" /> 的值。
-        /// </summary>
-        /// <typeparam name="T"> 要反序列化的目标类型。 </typeparam>
-        /// <param name="reader"> 源读取适配器（作为引用传入）。 </param>
-        /// <returns> 反序列化得到的值，如果没有可用格式化器则返回默认值（可能为 null）。 </returns>
-        public T? Deserialize<T>(ref BinaryReaderAdapter reader)
+        catch
         {
-            if (TryGetFormatter(out BinaryFormatter<T> formatter))
-            {
-                return formatter.Deserialize(ref reader);
-            }
-            return default!;
+            sequence.Dispose();
+            throw;
         }
+    }
 
-        #endregion Deserialize
+    private static void CheckLegacyTarget(int? target)
+    {
+        if (target.HasValue) throw new UnsupportedVersionException("旧版协议不支持指定 V2 结构版本。");
+    }
 
-        #region Count
+    public void Serialize<T>(ref SpanWriter<byte> writer, T value) => Serialize(ref writer, value, null);
 
-        /// <summary>
-        /// 获取序列化给定值时所需的字节长度。
-        /// </summary>
-        /// <typeparam name="T"> 值的类型。 </typeparam>
-        /// <param name="value"> 要测量长度的值。 </param>
-        /// <returns> 序列化该值所需的字节长度。 </returns>
-        public long GetLength<T>(T value)
+    public void Serialize<T>(ref SpanWriter<byte> writer, T value, int? targetVersion)
+    {
+        if (_context is null)
         {
-            return _resolver.GetFormatter<T>().GetLength(value);
+            CheckLegacyTarget(targetVersion);
+            _legacy!.GetFormatter<T>().Serialize(ref writer, value);
+            return;
         }
+        if (writer.Remaining < Frame.Size) throw new DestinationTooSmallException();
+        var body = new BinaryWriter(_context, writer.UnwrittenSpan[Frame.Size..]);
+        body.WriteValue(value, targetVersion);
+        Frame.Write(writer.UnwrittenSpan, body.Written);
+        writer.Advance(body.Written + Frame.Size);
+    }
 
-        /// <summary>
-        /// 获取类型 <typeparamref name="T" /> 的默认序列化长度（如果适用）。
-        /// </summary>
-        /// <typeparam name="T"> 要查询的类型。 </typeparam>
-        /// <returns> 类型的默认序列化长度。 </returns>
-        public long GetDefaulLength<T>()
+    public bool TrySerialize<T>(Span<byte> destination, T value, out int written, int? targetVersion = null)
+    {
+        if (_context is null)
         {
-            return _resolver.GetFormatter<T>().DefaultLength;
+            var bytes = Serialize(value, targetVersion);
+            bool fits = bytes.AsSpan().TryCopyTo(destination);
+            written = fits ? bytes.Length : 0;
+            return fits;
         }
-
-        /// <summary>
-        /// 尝试获取用于类型 <typeparamref name="T" /> 的二进制格式化器。
-        /// </summary>
-        /// <typeparam name="T"> 要获取格式化器的类型。 </typeparam>
-        /// <param name="formatter"> 如果返回 true，则为对应的格式化器实例；否则为 null。 </param>
-        /// <returns> 如果成功获取到格式化器则返回 true；否则返回 false。 </returns>
-        public bool TryGetFormatter<T>(out BinaryFormatter<T> formatter)
+        var writer = new SpanWriter<byte>(destination);
+        try
         {
+            Serialize(ref writer, value, targetVersion);
+            written = writer.Consumed;
+            return true;
+        }
+        catch (DestinationTooSmallException)
+        {
+            written = 0;
+            return false;
+        }
+    }
+
+    public void Serialize<T>(IBufferWriter<byte> writer, T value) => Serialize(writer, value, null);
+
+    public void Serialize<T>(IBufferWriter<byte> writer, T value, int? targetVersion)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        if (_context is null)
+        {
+            CheckLegacyTarget(targetVersion);
+            _legacy!.GetFormatter<T>().Serialize(writer, value);
+            return;
+        }
+        // IBufferWriter.Advance 后不得回填已提交的头部。先在池中编码一次，再提交帧。
+        var sequence = Encode(value, targetVersion);
+        try
+        {
+            Frame.Write(writer.GetSpan(Frame.Size), sequence.Written);
+            writer.Advance(Frame.Size);
+            writer.Write(sequence.WrittenSpan);
+        }
+        finally { sequence.Dispose(); }
+    }
+
+    /// <summary>成功后池化缓冲区归调用方持有，使用完毕请 Dispose。</summary>
+    public void Serialize<T>(T value, out IMemoryOwner<byte> buffer)
+    {
+        var sequence = Encode(value, null);
+        try
+        {
+            int header = _context is null ? 0 : Frame.Size;
+            int size = sequence.Written;
+            var owner = MemoryPool<byte>.Shared.Rent(size + header);
             try
             {
-                formatter = _resolver.GetFormatter<T>();
-                return formatter != null;
+                var destination = owner.Memory.Span[..(size + header)];
+                if (header > 0) Frame.Write(destination, size);
+                sequence.WrittenSpan.CopyTo(destination[header..]);
+                buffer = new SlicedMemoryOwner(owner, size + header);
             }
-            catch
-            {
-                formatter = null!;
-                return false;
-            }
+            catch { owner.Dispose(); throw; }
         }
+        finally { sequence.Dispose(); }
+    }
 
-        #endregion Count
+    /// <summary>把租借内存切片为实际写入长度的所有者。</summary>
+    private sealed class SlicedMemoryOwner(IMemoryOwner<byte> owner, int length) : IMemoryOwner<byte>
+    {
+        private IMemoryOwner<byte>? _owner = owner;
+        private readonly int _length = length;
+
+        public Memory<byte> Memory => _owner!.Memory.Slice(0, _length);
+
+        public void Dispose()
+        {
+            var owner = _owner;
+            _owner = null;
+            owner?.Dispose();
+        }
+    }
+
+    public T Deserialize<T>(ReadOnlySpan<byte> data)
+    {
+        if (_context is null) return DeserializeLegacy<T>(data);
+        var reader = new SpanReader<byte>(data);
+        var value = Deserialize<T>(ref reader);
+        if (!reader.IsCompleted) throw new InvalidDataException("单个值之后存在多余数据。");
+        return value;
+    }
+
+    /// <summary>仅用于来源明确的旧数据。V2 解析失败时不自动回退。</summary>
+    public T DeserializeLegacy<T>(ReadOnlySpan<byte> data)
+    {
+        if (_legacy is null) throw new InvalidOperationException("请先使用 EnableLegacyRead 启用旧协议。");
+        var reader = new SpanReader<byte>(data);
+        var formatter = _legacy.GetFormatter<T>();
+        var value = formatter is IBoundedLegacyFormatter<T> bounded
+            ? bounded.DeserializeSingle(ref reader)
+            : formatter.Deserialize(ref reader);
+        if (!reader.IsCompleted) throw new InvalidDataException("旧版值之后存在多余数据。");
+        return value;
+    }
+
+    public T Deserialize<T>(ref SpanReader<byte> reader)
+    {
+        if (_context is null) return _legacy!.GetFormatter<T>().Deserialize(ref reader);
+        var span = reader.UnreadSpan;
+        int size = Frame.Read(span, _context.Options.MaxPayloadBytes);
+        if (span.Length - Frame.Size < size) throw new EndOfStreamException("帧尚未接收完整。");
+        var body = new BinaryReader(_context, span.Slice(Frame.Size, size));
+        var result = Decode<T>(ref body);
+        reader.Advance(size + Frame.Size);
+        return result;
+    }
+
+    public T Deserialize<T>(ref SequenceReader<byte> reader)
+    {
+        if (_context is null) return _legacy!.GetFormatter<T>().Deserialize(ref reader);
+        if (reader.Remaining < Frame.Size) throw new EndOfStreamException("帧头不完整。");
+        Span<byte> header = stackalloc byte[Frame.Size];
+        reader.TryCopyTo(header);
+        int size = Frame.Read(header, _context.Options.MaxPayloadBytes);
+        if (reader.Remaining - Frame.Size < size) throw new EndOfStreamException("帧尚未接收完整。");
+        var body = new BinaryReader(_context, reader.Sequence.Slice(reader.Sequence.GetPosition(Frame.Size, reader.Position), size));
+        var result = Decode<T>(ref body);
+        reader.Advance(size + Frame.Size);
+        return result;
+    }
+
+    private static T Decode<T>(ref BinaryReader body)
+    {
+        try
+        {
+            var value = body.Read<T>();
+            if (body.Remaining != 0) throw new InvalidDataException("帧内存在未消费数据。");
+            return value;
+        }
+        catch (OverflowException ex) { throw new InvalidDataException("数值超出类型范围。", ex); }
+    }
+
+    public BinaryReadStatus TryDeserialize<T>(ReadOnlySpan<byte> data, out T value, out int consumed)
+    {
+        value = default!;
+        consumed = 0;
+        var reader = new SpanReader<byte>(data);
+        try
+        {
+            value = Deserialize<T>(ref reader);
+            consumed = reader.Consumed;
+            return BinaryReadStatus.Success;
+        }
+        catch (EndOfStreamException) { return BinaryReadStatus.NeedMoreData; }
+        catch (UnsupportedVersionException) { return BinaryReadStatus.UnsupportedVersion; }
+        catch (InvalidDataException) { return BinaryReadStatus.InvalidData; }
+    }
+
+    public long GetLength<T>(T value) => GetLength(value, null);
+
+    public long GetLength<T>(T value, int? targetVersion)
+    {
+        if (_context is null)
+        {
+            CheckLegacyTarget(targetVersion);
+            return _legacy!.GetFormatter<T>().GetLength(value);
+        }
+        var counter = new BinaryWriter(_context, output: null);
+        counter.WriteValue(value, targetVersion);
+        return counter.Written + Frame.Size;
+    }
+
+    /// <summary>旧 API 的长度提示。V2 返回最小帧长，精确长度请使用 GetLength。</summary>
+    public long GetDefaulLength<T>() => _context is null ? _legacy!.GetFormatter<T>().DefaultLength : Frame.Size + 1;
+
+    public bool TryGetFormatter<T>(out BinaryFormatter<T> formatter)
+    {
+        try
+        {
+            if (_context is null) formatter = _legacy!.GetFormatter<T>();
+            else
+            {
+                _context.Get<T>();
+                formatter = new FrameFormatter<T>(this);
+            }
+            return true;
+        }
+        catch (NotSupportedException) { formatter = null!; return false; }
+    }
+
+    private sealed class FrameFormatter<T>(BinarySerialization serializer) : BinaryFormatter<T>
+    {
+        public override int DefaultLength => Frame.Size + 1;
+        public override void Serialize(ref SpanWriter<byte> writer, T value) => serializer.Serialize(ref writer, value);
+        public override void Serialize(IBufferWriter<byte> writer, T value) => serializer.Serialize(writer, value);
+        public override T Deserialize(ref SpanReader<byte> reader) => serializer.Deserialize<T>(ref reader);
+        public override T Deserialize(ref SequenceReader<byte> reader) => serializer.Deserialize<T>(ref reader);
+        public override long GetLength(T value) => serializer.GetLength(value);
     }
 }

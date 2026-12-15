@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -15,15 +15,15 @@ namespace ExtenderApp.Serialization.Formatters
             _int = GetFormatter<int>();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, ByteBlock value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, ByteBlock value)
         {
             if (value.IsEmpty)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
-            WriteArrayHeader(ref writer);
-            _int.Serialize(ref writer, value.Committed);
+            WriteArrayHeader(writer);
+            _int.Serialize(writer, value.Committed);
             writer.Write(value.CommittedSpan);
         }
 
@@ -39,7 +39,7 @@ namespace ExtenderApp.Serialization.Formatters
             writer.Write(value);
         }
 
-        public override sealed ByteBlock Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed ByteBlock Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {

@@ -1,4 +1,4 @@
-using ExtenderApp.Buffer;
+using System.Buffers;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization.Formatters
@@ -13,12 +13,12 @@ namespace ExtenderApp.Serialization.Formatters
             writer.Write(value ? BinaryOptions.True : BinaryOptions.False);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, bool value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, bool value)
         {
             writer.Write(value ? BinaryOptions.True : BinaryOptions.False);
         }
 
-        public override sealed bool Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed bool Deserialize(ref SequenceReader<byte> reader)
         {
             if (reader.TryRead(out byte value))
             {

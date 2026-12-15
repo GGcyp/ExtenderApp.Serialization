@@ -1,6 +1,6 @@
-﻿using System.Linq.Expressions;
+using System.Buffers;
+using System.Linq.Expressions;
 using System.Reflection;
-using ExtenderApp.Buffer;
 using ExtenderApp.Serialization.Abstractions;
 
 namespace ExtenderApp.Serialization.Formatters.AutoFormatters
@@ -19,9 +19,9 @@ namespace ExtenderApp.Serialization.Formatters.AutoFormatters
         #region ParameterExpressions
 
         /// <summary>
-        /// 用于表达式树的共享参数：ref <see cref="BinaryWriterAdapter"/>（顺序缓冲写入适配器）， 使用引用类型参数以匹配委托签名中对写入适配器的按引用传递（ref）语义。
+        /// 用于表达式树的共享参数：<see cref="IBufferWriter{byte}"/>（顺序缓冲写入器，PipeWriter 即其实现）。
         /// </summary>
-        public static readonly ParameterExpression BufferWriterParameter = Expression.Parameter(typeof(BinaryWriterAdapter).MakeByRefType(), "writer");
+        public static readonly ParameterExpression BufferWriterParameter = Expression.Parameter(typeof(IBufferWriter<byte>), "writer");
 
         /// <summary>
         /// 用于表达式树的共享参数：ref <see cref="SpanWriter{byte}"/>。
@@ -29,9 +29,9 @@ namespace ExtenderApp.Serialization.Formatters.AutoFormatters
         public static readonly ParameterExpression SpanWriterParameter = Expression.Parameter(typeof(SpanWriter<byte>).MakeByRefType(), "writer");
 
         /// <summary>
-        /// 用于表达式树的共享参数：ref <see cref="BinaryReaderAdapter"/>（顺序缓冲读取适配器）， 使用引用类型参数以匹配委托签名中对读取适配器的按引用传递（ref）语义。
+        /// 用于表达式树的共享参数：ref <see cref="SequenceReader{byte}"/>（顺序缓冲读取器）。
         /// </summary>
-        public static readonly ParameterExpression BufferReaderParameter = Expression.Parameter(typeof(BinaryReaderAdapter).MakeByRefType(), "reader");
+        public static readonly ParameterExpression BufferReaderParameter = Expression.Parameter(typeof(SequenceReader<byte>).MakeByRefType(), "reader");
 
         /// <summary>
         /// 用于表达式树的共享参数：ref <see cref="SpanReader{byte}"/>。
@@ -40,13 +40,13 @@ namespace ExtenderApp.Serialization.Formatters.AutoFormatters
 
         #endregion ParameterExpressions
 
-        private readonly SerializeWriterMethod _serializeWriter = static (ref BinaryWriterAdapter _, T _) =>
+        private readonly SerializeWriterMethod _serializeWriter = static (IBufferWriter<byte> _, T _) =>
                 throw new InvalidOperationException(string.Format("未调用Init,无法序列化:{0}", typeof(T).FullName));
 
         private readonly SerializeSpanMethod _serializeSpan = static (ref SpanWriter<byte> _, T _) =>
                 throw new InvalidOperationException(string.Format("未调用Init,无法序列化:{0}", typeof(T).FullName));
 
-        private readonly DeserializeReaderMethod _deserializeReader = static (ref BinaryReaderAdapter _) =>
+        private readonly DeserializeReaderMethod _deserializeReader = static (ref SequenceReader<byte> _) =>
                 throw new InvalidOperationException(string.Format("未调用Init,无法反序列化:{0}", typeof(T).FullName));
 
         private readonly DeserializeSpanMethod _deserializeSpan = static (ref SpanReader<byte> _) =>
@@ -128,14 +128,14 @@ namespace ExtenderApp.Serialization.Formatters.AutoFormatters
         /// <typeparam name="TBufferWriter"></typeparam>
         /// <param name="writer">写入目标缓冲区。</param>
         /// <param name="value">要序列化的值。</param>
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, T value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, T value)
         {
             if (IsClass && value is null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
-            _serializeWriter(ref writer, value);
+            _serializeWriter(writer, value);
         }
 
         /// <summary>
@@ -158,7 +158,7 @@ namespace ExtenderApp.Serialization.Formatters.AutoFormatters
         /// </summary>
         /// <param name="reader">读取源读取器。</param>
         /// <returns>反序列化后的值。</returns>
-        public override sealed T Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed T Deserialize(ref SequenceReader<byte> reader)
         {
             if (IsClass && TryReadNil(ref reader))
                 return default!;

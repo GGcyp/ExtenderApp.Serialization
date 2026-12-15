@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -16,10 +16,10 @@ namespace ExtenderApp.Serialization.Formatters
             _long = GetFormatter<long>();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, DateTime value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, DateTime value)
         {
             var dateData = value.ToBinary();
-            _long.Serialize(ref writer, dateData);
+            _long.Serialize(writer, dateData);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, DateTime value)
@@ -28,7 +28,7 @@ namespace ExtenderApp.Serialization.Formatters
             _long.Serialize(ref writer, dateData);
         }
 
-        public override sealed DateTime Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed DateTime Deserialize(ref SequenceReader<byte> reader)
         {
             var dateData = _long.Deserialize(ref reader);
             return DateTime.FromBinary(dateData);

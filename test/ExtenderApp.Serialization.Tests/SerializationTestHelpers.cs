@@ -1,4 +1,3 @@
-using ExtenderApp.Buffer;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace ExtenderApp.Serialization.Tests;

@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -19,7 +19,7 @@ namespace ExtenderApp.Serialization.Formatters
             _int = GetFormatter<int>();
         }
 
-        public override sealed Memory<T> Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed Memory<T> Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -37,6 +37,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return Memory<T>.Empty;
             }
 
+            if (length < 0 || length > reader.Remaining) throw new InvalidDataException();
             var array = new T[length];
             for (var i = 0; i < length; i++)
             {
@@ -63,6 +64,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return Memory<T>.Empty;
             }
 
+            if (length < 0 || length > reader.Remaining) throw new InvalidDataException();
             var array = new T[length];
             for (var i = 0; i < length; i++)
             {
@@ -71,19 +73,19 @@ namespace ExtenderApp.Serialization.Formatters
             return new Memory<T>(array);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, Memory<T> value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, Memory<T> value)
         {
             if (value.IsEmpty)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            WriteArrayHeader(ref writer);
-            _int.Serialize(ref writer, value.Length);
+            WriteArrayHeader(writer);
+            _int.Serialize(writer, value.Length);
             for (var i = 0; i < value.Length; i++)
             {
-                _t.Serialize(ref writer, value.Span[i]);
+                _t.Serialize(writer, value.Span[i]);
             }
         }
 
@@ -108,7 +110,7 @@ namespace ExtenderApp.Serialization.Formatters
             if (value.IsEmpty)
                 return NilLength;
 
-            long length = _int.GetLength(value.Length); // TargetArray header + _intLength field (approx)
+            long length = 1 + _int.GetLength(value.Length);
             for (var i = 0; i < value.Length; i++)
             {
                 length += _t.GetLength(value.Span[i]);

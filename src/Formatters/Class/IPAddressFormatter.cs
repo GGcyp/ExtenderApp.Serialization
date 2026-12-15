@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Net;
-using ExtenderApp.Buffer;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization.Formatters.Class
@@ -12,7 +12,7 @@ namespace ExtenderApp.Serialization.Formatters.Class
         private const int IPv4Length = 4;
         private const int IPv6Length = 16;
 
-        public override sealed IPAddress Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed IPAddress Deserialize(ref SequenceReader<byte> reader)
         {
             IPAddress address = null!;
             if (TryReadNil(ref reader))
@@ -27,14 +27,14 @@ namespace ExtenderApp.Serialization.Formatters.Class
                 address = new IPAddress(buffer);
             }
 
-            if (TryReadMark(ref reader, BinaryOptions.Ex16) && reader.Remaining >= IPv6Length)
+            else if (TryReadMark(ref reader, BinaryOptions.Ex16) && reader.Remaining >= IPv6Length)
             {
                 Span<byte> buffer = stackalloc byte[IPv6Length];
                 reader.TryRead(buffer);
                 address = new IPAddress(buffer);
             }
 
-            return address;
+            return address ?? throw new InvalidDataException();
         }
 
         public override sealed IPAddress Deserialize(ref SpanReader<byte> reader)
@@ -52,25 +52,25 @@ namespace ExtenderApp.Serialization.Formatters.Class
                 length = 4;
             }
 
-            if (TryReadMark(ref reader, BinaryOptions.Ex16) && reader.Remaining >= IPv6Length)
+            else if (TryReadMark(ref reader, BinaryOptions.Ex16) && reader.Remaining >= IPv6Length)
             {
                 address = new IPAddress(reader.UnreadSpan.Slice(0, IPv6Length));
                 length = IPv6Length;
             }
 
             reader.Advance(length);
-            return address;
+            return address ?? throw new InvalidDataException();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, IPAddress value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, IPAddress value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            WriteMark(ref writer, GetMark(value));
+            WriteMark(writer, GetMark(value));
             value.TryWriteBytes(writer.GetSpan((int)GetLength(value)), out int bytesWritten);
             writer.Advance(bytesWritten);
         }
@@ -99,7 +99,7 @@ namespace ExtenderApp.Serialization.Formatters.Class
                 return NilLength;
             }
 
-            return value.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 4 : 16;
+            return value.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork ? 5 : 17;
         }
 
         private static byte GetMark(IPAddress value)

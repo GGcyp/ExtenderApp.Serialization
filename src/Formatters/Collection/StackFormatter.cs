@@ -15,6 +15,8 @@ namespace ExtenderApp.Serialization.Formatters
             collection.Push(value);
         }
 
+        protected override Stack<T> Finish(Stack<T> result) => new(result);
+
         protected override sealed Stack<T> Create(int count)
         {
             return new Stack<T>(count);

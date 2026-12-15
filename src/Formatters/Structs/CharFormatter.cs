@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -22,12 +22,12 @@ namespace ExtenderApp.Serialization.Formatters
             _uint16.Serialize(ref writer, (UInt16)value);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, char value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, char value)
         {
-            _uint16.Serialize(ref writer, (UInt16)value);
+            _uint16.Serialize(writer, (UInt16)value);
         }
 
-        public override sealed char Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed char Deserialize(ref SequenceReader<byte> reader)
         {
             return (char)_uint16.Deserialize(ref reader);
         }

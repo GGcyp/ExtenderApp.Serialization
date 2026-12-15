@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
@@ -10,9 +10,4 @@
     <InternalsVisibleTo Include="ExtenderApp.Serialization.Tests" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Reference Include="ExtenderApp.Buffer">
-      <HintPath>..\lib\ExtenderApp.Buffer.dll</HintPath>
-    </Reference>
-  </ItemGroup>
 </Project>

@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -15,18 +15,18 @@ namespace ExtenderApp.Serialization.Formatters
             _int = GetFormatter<int>();
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, Version value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, Version value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            _int.Serialize(ref writer, value.Major);
-            _int.Serialize(ref writer, value.Minor);
-            _int.Serialize(ref writer, value.Build);
-            _int.Serialize(ref writer, value.Revision);
+            _int.Serialize(writer, value.Major);
+            _int.Serialize(writer, value.Minor);
+            _int.Serialize(writer, value.Build);
+            _int.Serialize(writer, value.Revision);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, Version value)
@@ -43,7 +43,7 @@ namespace ExtenderApp.Serialization.Formatters
             _int.Serialize(ref writer, value.Revision);
         }
 
-        public override sealed Version Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed Version Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -55,6 +55,8 @@ namespace ExtenderApp.Serialization.Formatters
             var build = _int.Deserialize(ref reader);
             var revision = _int.Deserialize(ref reader);
 
+            if (build == -1 && revision == -1) return new Version(major, minor);
+            if (revision == -1) return new Version(major, minor, build);
             return new Version(major, minor, build, revision);
         }
 
@@ -70,6 +72,8 @@ namespace ExtenderApp.Serialization.Formatters
             var build = _int.Deserialize(ref reader);
             var revision = _int.Deserialize(ref reader);
 
+            if (build == -1 && revision == -1) return new Version(major, minor);
+            if (revision == -1) return new Version(major, minor, build);
             return new Version(major, minor, build, revision);
         }
 

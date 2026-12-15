@@ -1,99 +1,128 @@
 # ExtenderApp.Serialization
 
-> 是而精致序列化：一个面向 .NET 8 的高性能二进制序列化库，强调简洁 API、可扩展设计与稳定行为，适合在业务系统中统一对象与二进制数据的转换流程。
+面向 .NET 8 的二进制序列化库，使用 .NET 自带的 `System.Buffers`。默认入口可直接读写完整数据帧。需要独立的格式化器、版本兼容策略或资源限制时，创建专属实例。
 
-## 项目简介
+**升级提示**　`BinarySerialization.CreateDefault()` 现在写入带 `EAS!` 帧头的 V2 数据，旧程序不能直接读取。已有存档请先阅读[兼容与迁移指南](docs/versioning.md)，保留旧数据副本和原始模型。旧版构造函数 `new BinarySerialization(BinaryFormatterResolver)` 仍然读写旧格式。
 
-`ExtenderApp.Serialization` 是一个专注于二进制序列化场景的类库，目标是在保证可读性与可维护性的前提下，提供稳定、清晰、便于集成的序列化能力。
+- [协议规范和固定字节样本](docs/protocol-v2.md)
+- [对象契约、自定义格式化器和运行环境](docs/formatters.md)
+- [旧数据迁移、版本匹配和指定版本写入](docs/versioning.md)
 
-## 适用场景
+## 构建和引用
 
-- 服务间高频数据传输
-- 本地缓存对象持久化
-- 对序列化性能和可控性有要求的业务模块
+目标框架为 `net8.0`。使用支持 C# 12 的 .NET SDK 和 .NET 8 运行时。下面的项目级命令也适用于不支持 `.slnx` 的 SDK。
 
-## 环境要求
+```sh
+dotnet restore test/ExtenderApp.Serialization.Tests/ExtenderApp.Serialization.Tests.csproj
+dotnet build src/ExtenderApp.Serialization.csproj -c Release --no-restore
+dotnet test test/ExtenderApp.Serialization.Tests/ExtenderApp.Serialization.Tests.csproj -c Release --no-restore
+```
 
-- .NET SDK 8.0 或更高版本
-- Windows / Linux / macOS（支持 .NET 8 的环境）
+消费项目只需引用序列化项目，不需要另行引用 `ExtenderApp.Buffer.dll`。以下路径假设项目文件位于仓库根目录下的 `MyApp/`。
 
-## 项目结构
-
-- `src/ExtenderApp.Serialization.csproj`：核心序列化库
-- `test/ExtenderApp.Serialization.Tests/`：单元测试项目
-- `external/ExtenderApp.Buffer/`：依赖的缓冲区组件项目
+```xml
+<ItemGroup>
+  <ProjectReference Include="../src/ExtenderApp.Serialization.csproj" />
+</ItemGroup>
+```
 
 ## 快速开始
 
-### 1) 克隆仓库
+```csharp
+using ExtenderApp.Serialization;
+using ExtenderApp.Serialization.Contracts;
 
-```bash
-git clone https://github.com/<你的用户名>/<你的仓库名>.git
-cd <你的仓库名>
+var source = new Player { Id = 42, Name = "明", Level = 7 };
+byte[] bytes = BinarySerializer.Serialize(source);
+Player restored = BinarySerializer.Deserialize<Player>(bytes);
+Console.WriteLine($"{restored.Name} Lv.{restored.Level}");
+
+[BinaryObject]
+public sealed class Player
+{
+    [BinaryMember(1, IsRequired = true)] public int Id { get; set; }
+    [BinaryMember(2)] public string? Name { get; set; }
+    [BinaryMember(3)] public int Level { get; set; }
+    [BinaryIgnore] public bool IsOnline { get; set; }
+}
 ```
 
-### 2) 还原并构建
+`BinarySerializer.Default` 是共享默认实例。`BinarySerialization.CreateDefault()` 返回使用相同不可变默认配置的实例。两者共用按泛型类型初始化的缓存。`BinarySerializer.CreateBuilder()` 和 `BinarySerialization.CreateBuilder()` 都会创建新的构建器，内置格式化器自动生效。`Build()` 后的实例有自己的注册快照和线程安全缓存，可作为应用单例使用。
 
-```bash
-dotnet restore
-dotnet build -c Release
-```
+## 选择读写入口
 
-### 3) 运行测试
+| 需求 | API | 约定 |
+|---|---|---|
+| 单条完整数据 | `Serialize(value)`、`Deserialize<T>(bytes)` | 读取时拒绝尾随字节 |
+| 连续读取多帧 | `Deserialize<T>(ref SpanReader<byte>)` | 每次成功消费一帧 |
+| 分段输入输出 | `Deserialize<T>(ref SequenceReader<byte>)`、`Serialize(IBufferWriter<byte>, value)` | 不要求数据帧位于同一段 |
+| 固定目标空间 | `TrySerialize(span, value, out written)` | 空间不足返回 false 和 0，目标内容可能已被改写 |
+| 异步接收缓冲区中的首帧 | `TryDeserialize<T>(span, out value, out consumed)` | 失败时 consumed 为 0 |
+| 获取精确帧长 | `GetLength(value)` | V2 计数写入，包括帧头和版本标记 |
+| 池化结果 | `Serialize(value, out var buffer)` | 返回的 `IMemoryOwner<byte>` 由调用方释放 |
 
-```bash
-dotnet test
-```
+`GetLength` 和实际写入是两次独立遍历。普通 `Serialize` 无需先计算长度。自定义格式化器、属性访问器和集合在两次遍历间应保持稳定。旧拼写 `GetDefaulLength<T>()` 仅提供长度提示，在 V2 中返回最小帧长 11，不可用于精确分配。
 
-## 在你的项目中使用
-
-如果在同一解决方案中使用，可先添加项目引用：
-
-```bash
-dotnet add <你的业务项目>.csproj reference src/ExtenderApp.Serialization.csproj
-```
-
-然后在代码中按你公开的 API 进行序列化/反序列化调用。
-
-### 如何做序列化与反序列化
-
-最小示例（使用默认内置格式化器）：
+### 固定缓冲区和连续帧
 
 ```csharp
-using ExtenderApp.Buffer;
 using ExtenderApp.Serialization;
 
-var serialization = BinarySerialization.CreateDefault();
+Span<byte> storage = stackalloc byte[256];
+var writer = new SpanWriter<byte>(storage);
+BinarySerializer.Serialize(ref writer, 42);
+BinarySerializer.Serialize(ref writer, "第二条");
 
-var source = new PlayerSaveData
-{
-    Id = 1001,
-    Name = "Beacon",
-    Level = 7
-};
-
-// 1) 序列化为 byte[]
-byte[] bytes = serialization.Serialize(source);
-
-// 2) 从 byte[] 反序列化
-var reader = new SpanReader<byte>(bytes);
-PlayerSaveData restored = serialization.Deserialize<PlayerSaveData>(ref reader);
+var reader = new SpanReader<byte>(storage[..writer.Consumed]);
+int id = BinarySerializer.Deserialize<int>(ref reader);
+string name = BinarySerializer.Deserialize<string>(ref reader);
+Console.WriteLine($"{id} {name} {reader.IsCompleted}");
 ```
 
-说明：
+### 分段输入和池化输出
 
-- `BinarySerialization.CreateDefault()` 会自动加载内置格式化器
-- 常见基础类型、数组、集合可直接序列化
-- 自定义类型建议确保字段/属性结构稳定，并在版本迭代时维护兼容策略
+```csharp
+using System.Buffers;
+using ExtenderApp.Serialization;
 
-## 开发与提交建议
+var target = new ArrayBufferWriter<byte>();
+BinarySerializer.Serialize(target, new[] { 1, 2, 3 });
+var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(target.WrittenMemory));
+var items = BinarySerializer.Deserialize<int[]>(ref reader);
 
-- 提交前建议执行：
-  - `dotnet build`
-  - `dotnet test`
-- 请确保测试临时文件（如 `bin/`、`obj/`、`TestResults/`）不会进入版本控制
+BinarySerializer.Serialize(items, out var buffer);
+using (buffer)
+{
+    Console.WriteLine(buffer.Memory.Length);
+}
+```
+
+固定空间写入直接在目标 Span 内完成。返回数组、池化结果或写入 `IBufferWriter<byte>` 时，会先在独占的池化临时数组中生成载荷，再提交长度和内容。分段读取不需要合并整帧，跨段的 UTF-8 字符串临时租用数组。
+
+### 失败处理
+
+V2 的 ref 读取器只在整帧成功时推进。`TryDeserialize` 适合接收缓冲区中尚未收齐的帧。
+
+| BinaryReadStatus | 含义 | 建议动作 |
+|---|---|---|
+| Success | 首帧解码成功 | 消费 `consumed` 个字节，保留后续帧 |
+| NeedMoreData | 已有数据不足以组成完整帧 | 继续接收。若输入已结束则视为截断 |
+| InvalidData | 标记、长度、字段或值非法 | 报告数据错误 |
+| UnsupportedVersion | 不支持的协议、标志或结构版本 | 检查版本配置和对端能力 |
+
+直接读取分别会抛出 `EndOfStreamException`、`InvalidDataException` 或 `UnsupportedVersionException`。不支持的类型、契约冲突和业务代码异常仍会抛出。`TrySerialize` 仅将目标空间不足转换为 false。不要在失败后把默认值当作成功结果持久化。
+
+## 代码导航
+
+| 目录或入口 | 内容 |
+|---|---|
+| `src/BinarySerializer.cs`、`src/BinarySerialization.cs` | 静态入口、独立实例、帧边界和缓冲区生命周期 |
+| `src/Protocol/` | V2 帧头、基础值编码、计数写入、跨段读取和跳过未知值 |
+| `src/Runtime/` | 注册快照、内置类型、容器和表达式树访问器 |
+| `src/Contracts/`、`src/Versioning/` | 字段契约、版本匹配和迁移 |
+| `src/Resolvers/`、`src/Formatters/` | 旧协议实现，供历史数据和旧调用方使用 |
+| `test/ExtenderApp.Serialization.Tests/` | 协议样本、边界、并发、版本和旧存档回归测试 |
 
 ## 许可证
 
-如需开源发布，请在仓库根目录添加 `LICENSE` 文件，并在此处标注许可证类型（例如 MIT）。
-
+[MIT](LICENSE)

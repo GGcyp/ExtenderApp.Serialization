@@ -252,7 +252,7 @@ namespace ExtenderApp.Serialization.Contracts
         {
             for (int i = 0; i < Count; i++)
             {
-                SpanArray[i] = default;
+                SpanArray[i] = default!;
             }
             Count = 0;
         }

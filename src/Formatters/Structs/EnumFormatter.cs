@@ -1,6 +1,6 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -9,16 +9,16 @@ namespace ExtenderApp.Serialization.Formatters
     {
         private delegate void EnumSpanWriterSerialize(ref SpanWriter<byte> writer, T value);
 
-        private delegate T EnumBinaryReaderAdapterDeserialize(ref BinaryReaderAdapter reader);
+        private delegate T EnumSequenceReaderDeserialize(ref SequenceReader<byte> reader);
 
         private delegate T EnumSpanReaderDeserialize(ref SpanReader<byte> reader);
 
         private delegate long EnumGetLength(T value);
 
-        // 存储非泛型委托与状态；针对 BinaryWriterAdapter 的泛型序列化路径在运行时根据底层类型选择对应的格式化器调用。
+        // 存储非泛型委托与状态；针对 IBufferWriter 的泛型序列化路径在运行时根据底层类型选择对应的格式化器调用。
         private EnumSpanWriterSerialize spanWriterSerializer = default!;
 
-        private EnumBinaryReaderAdapterDeserialize abstractBufferReaderDeserialize = default!;
+        private EnumSequenceReaderDeserialize sequenceReaderDeserialize = default!;
         private EnumSpanReaderDeserialize spanReaderDeserialize = default!;
         private EnumGetLength getLength = default!;
 
@@ -70,9 +70,9 @@ namespace ExtenderApp.Serialization.Formatters
         private int CreateEnumSerialize<TType>(BinaryFormatter<TType> formatter)
             where TType : struct
         {
-            // 保存非泛型委托（针对 SpanWriter/SpanReader/AbstractBufferReaderAdapter 路径）。
+            // 保存非泛型委托（针对 SpanWriter/SpanReader/SequenceReader 路径）。
             spanWriterSerializer = (ref SpanWriter<byte> writer, T value) => formatter.Serialize(ref writer, Unsafe.As<T, TType>(ref value));
-            abstractBufferReaderDeserialize = (ref BinaryReaderAdapter reader) => { var v = formatter.Deserialize(ref reader); return Unsafe.As<TType, T>(ref v); };
+            sequenceReaderDeserialize = (ref SequenceReader<byte> reader) => { var v = formatter.Deserialize(ref reader); return Unsafe.As<TType, T>(ref v); };
             spanReaderDeserialize = (ref SpanReader<byte> reader) => { var v = formatter.Deserialize(ref reader); return Unsafe.As<TType, T>(ref v); };
             getLength = (T val) => formatter.GetLength(Unsafe.As<T, TType>(ref val));
 
@@ -84,17 +84,17 @@ namespace ExtenderApp.Serialization.Formatters
             spanWriterSerializer.Invoke(ref writer, value);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, T value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, T value)
         {
             Span<byte> span = writer.GetSpan(DefaultLength);
             SpanWriter<byte> spanWriter = new SpanWriter<byte>(span);
             spanWriterSerializer.Invoke(ref spanWriter, value);
-            writer.Advance(DefaultLength);
+            writer.Advance(spanWriter.Consumed);
         }
 
-        public override sealed T Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed T Deserialize(ref SequenceReader<byte> reader)
         {
-            return abstractBufferReaderDeserialize.Invoke(ref reader);
+            return sequenceReaderDeserialize.Invoke(ref reader);
         }
 
         public override sealed T Deserialize(ref SpanReader<byte> reader)

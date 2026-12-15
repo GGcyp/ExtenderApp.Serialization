@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -39,16 +39,17 @@ namespace ExtenderApp.Serialization.Formatters
 
             var len = _int.Deserialize(ref reader);
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var result = Create(len);
             for (int i = 0; i < len; i++)
             {
                 Add(result, _t.Deserialize(ref reader));
             }
 
-            return result;
+            return Finish(result);
         }
 
-        public override sealed TEnumerable Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed TEnumerable Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -62,13 +63,14 @@ namespace ExtenderApp.Serialization.Formatters
 
             var len = _int.Deserialize(ref reader);
 
+            if (len < 0 || len > reader.Remaining) throw new InvalidDataException();
             var result = Create(len);
             for (int i = 0; i < len; i++)
             {
                 Add(result, _t.Deserialize(ref reader));
             }
 
-            return result;
+            return Finish(result);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, TEnumerable value)
@@ -89,21 +91,21 @@ namespace ExtenderApp.Serialization.Formatters
             }
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, TEnumerable value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, TEnumerable value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
             var count = value.Count();
-            WriteArrayHeader(ref writer);
-            _int.Serialize(ref writer, count);
+            WriteArrayHeader(writer);
+            _int.Serialize(writer, count);
 
             foreach (T item in value)
             {
-                _t.Serialize(ref writer, item);
+                _t.Serialize(writer, item);
             }
         }
 
@@ -135,5 +137,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="count">集合的预期元素数量。</param>
         /// <returns>新创建的集合对象。</returns>
         protected abstract TEnumerable Create(int count);
+
+        protected virtual TEnumerable Finish(TEnumerable result) => result;
     }
 }

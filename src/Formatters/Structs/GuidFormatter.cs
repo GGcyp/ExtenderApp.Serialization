@@ -1,4 +1,4 @@
-using ExtenderApp.Buffer;
+using System.Buffers;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -17,23 +17,23 @@ namespace ExtenderApp.Serialization.Formatters
             writer.Advance(GuidByteLength);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, Guid value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, Guid value)
         {
             value.TryWriteBytes(writer.GetSpan(GuidByteLength).Slice(0, GuidByteLength));
             writer.Advance(GuidByteLength);
         }
 
-        public override sealed Guid Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed Guid Deserialize(ref SequenceReader<byte> reader)
         {
             Span<byte> span = stackalloc byte[GuidByteLength];
-            reader.TryRead(span);
+            if (!reader.TryRead(span)) throw new EndOfStreamException();
             return new Guid(span);
         }
 
         public override sealed Guid Deserialize(ref SpanReader<byte> reader)
         {
             Span<byte> span = stackalloc byte[GuidByteLength];
-            reader.Read(span);
+            if (!reader.TryRead(span)) throw new EndOfStreamException();
             return new Guid(span);
         }
 

@@ -1,6 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
-using ExtenderApp.Buffer.Reader;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization.Formatters.Collection
@@ -14,8 +13,9 @@ namespace ExtenderApp.Serialization.Formatters.Collection
             _int = GetFormatter<int>();
         }
 
-        public override sealed byte[] Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed byte[] Deserialize(ref SequenceReader<byte> reader)
         {
+            if (reader.End) throw new EndOfStreamException();
             if (TryReadNil(ref reader))
             {
                 return Array.Empty<byte>();
@@ -23,7 +23,7 @@ namespace ExtenderApp.Serialization.Formatters.Collection
 
             if (!TryReadArrayHeader(ref reader))
             {
-                throw new Exception("无法反序列化数据，数据类型不匹配。");
+                throw new InvalidDataException("无法反序列化数据，数据类型不匹配。");
             }
 
             var len = _int.Deserialize(ref reader);
@@ -32,13 +32,16 @@ namespace ExtenderApp.Serialization.Formatters.Collection
                 return Array.Empty<byte>();
             }
 
+            if (len < 0) throw new InvalidDataException();
+            if (len > reader.Remaining) throw new EndOfStreamException();
             byte[] array = new byte[len];
-            reader.TryRead(array);
+            if (!reader.TryRead(array)) throw new EndOfStreamException();
             return array;
         }
 
         public override sealed byte[] Deserialize(ref SpanReader<byte> reader)
         {
+            if (reader.IsCompleted) throw new EndOfStreamException();
             if (TryReadNil(ref reader))
             {
                 return Array.Empty<byte>();
@@ -46,7 +49,7 @@ namespace ExtenderApp.Serialization.Formatters.Collection
 
             if (!TryReadArrayHeader(ref reader))
             {
-                throw new Exception("无法反序列化数据，数据类型不匹配。");
+                throw new InvalidDataException("无法反序列化数据，数据类型不匹配。");
             }
 
             var len = _int.Deserialize(ref reader);
@@ -55,21 +58,23 @@ namespace ExtenderApp.Serialization.Formatters.Collection
                 return Array.Empty<byte>();
             }
 
+            if (len < 0) throw new InvalidDataException();
+            if (len > reader.Remaining) throw new EndOfStreamException();
             byte[] array = new byte[len];
-            reader.Read(array.AsSpan());
+            if (!reader.TryRead(array)) throw new EndOfStreamException();
             return array;
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, byte[] value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, byte[] value)
         {
             if (value == null || value == Array.Empty<byte>())
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            WriteArrayHeader(ref writer);
-            _int.Serialize(ref writer, value.Length);
+            WriteArrayHeader(writer);
+            _int.Serialize(writer, value.Length);
             writer.Write(value);
         }
 
@@ -88,12 +93,12 @@ namespace ExtenderApp.Serialization.Formatters.Collection
 
         public override sealed long GetLength(byte[] value)
         {
-            if (value == null)
+            if (value == null || value == Array.Empty<byte>())
             {
                 return NilLength;
             }
 
-            long result = _int.GetLength(value.Length);
+            long result = 1 + _int.GetLength(value.Length);
             result += value.Length;
             return result;
         }

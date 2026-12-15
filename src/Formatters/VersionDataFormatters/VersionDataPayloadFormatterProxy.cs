@@ -1,4 +1,4 @@
-using ExtenderApp.Buffer;
+using System.Buffers;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -25,13 +25,13 @@ namespace ExtenderApp.Serialization.Formatters
         public override void Serialize(ref SpanWriter<byte> writer, T value) => _manager.Serialize(ref writer, value);
 
         /// <inheritdoc />
-        public override void Serialize(ref BinaryWriterAdapter writer, T value) => _manager.Serialize(ref writer, value);
+        public override void Serialize(IBufferWriter<byte> writer, T value) => _manager.Serialize(writer, value);
 
         /// <inheritdoc />
         public override T Deserialize(ref SpanReader<byte> reader) => _manager.Deserialize(ref reader).Data;
 
         /// <inheritdoc />
-        public override T Deserialize(ref BinaryReaderAdapter reader) => _manager.Deserialize(ref reader).Data;
+        public override T Deserialize(ref SequenceReader<byte> reader) => _manager.Deserialize(ref reader).Data;
 
         /// <inheritdoc />
         public override long GetLength(T value) => _manager.GetLength(value);

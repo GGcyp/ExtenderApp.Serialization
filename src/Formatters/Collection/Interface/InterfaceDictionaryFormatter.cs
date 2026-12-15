@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -22,7 +22,7 @@ namespace ExtenderApp.Serialization.Formatters
             _int = GetFormatter<int>();
         }
 
-        public override sealed TDictionary Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed TDictionary Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -35,6 +35,7 @@ namespace ExtenderApp.Serialization.Formatters
             }
 
             int count = _int.Deserialize(ref reader);
+            if (count < 0 || count > reader.Remaining / 2) throw new InvalidDataException();
             TDictionary dict = Create(count);
             for (int i = 0; i < count; i++)
             {
@@ -50,7 +51,7 @@ namespace ExtenderApp.Serialization.Formatters
         {
             if (TryReadNil(ref reader))
             {
-                return default;
+                return default!;
             }
 
             if (!TryReadMapHeader(ref reader))
@@ -59,6 +60,7 @@ namespace ExtenderApp.Serialization.Formatters
             }
 
             int count = _int.Deserialize(ref reader);
+            if (count < 0 || count > reader.Remaining / 2) throw new InvalidDataException();
             TDictionary dict = Create(count);
             for (int i = 0; i < count; i++)
             {
@@ -70,20 +72,20 @@ namespace ExtenderApp.Serialization.Formatters
             return dict;
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, TDictionary value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, TDictionary value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            WriteMapHeader(ref writer);
-            _int.Serialize(ref writer, value.Count);
+            WriteMapHeader(writer);
+            _int.Serialize(writer, value.Count);
             foreach (var kvp in value)
             {
-                _key.Serialize(ref writer, kvp.Key);
-                _value.Serialize(ref writer, kvp.Value);
+                _key.Serialize(writer, kvp.Key);
+                _value.Serialize(writer, kvp.Value);
             }
         }
 

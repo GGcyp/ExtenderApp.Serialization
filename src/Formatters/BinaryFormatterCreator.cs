@@ -23,6 +23,7 @@ namespace ExtenderApp.Serialization.Formatters
         {
             _store = store;
 
+            _store.AddFormatter(typeof(Nullable<>), typeof(NullableFormatter<>));
             _store.AddFormatter(typeof(Enum), typeof(EnumFormatter<>));
             _store.AddFormatter(typeof(List<>), typeof(ListFormatter<>));
             _store.AddFormatter(typeof(Stack<>), typeof(StackFormatter<>));
@@ -69,7 +70,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return CreatGenericCollection(type);
             }
 
-            Type genericType = type.BaseType;
+            Type? genericType = type.BaseType;
             while (genericType != null && !genericType.IsGenericType)
             {
                 genericType = genericType.BaseType;

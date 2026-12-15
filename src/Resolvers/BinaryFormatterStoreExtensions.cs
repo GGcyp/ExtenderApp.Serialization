@@ -72,7 +72,7 @@ namespace ExtenderApp.Serialization
         /// <returns>返回添加格式化器后的 <see cref="BinaryFormatterStore" /> 实例。</returns>
         public static BinaryFormatterStore AddArrayFormatter<Type>(this BinaryFormatterStore store)
         {
-            return store.Add<Type[], ArrayFormatter<Type>>();
+            return store.Add<Type[]?, ArrayFormatter<Type>>();
         }
 
         /// <summary>

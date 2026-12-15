@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -15,7 +15,7 @@ namespace ExtenderApp.Serialization.Formatters
             _string = resolver.GetFormatter<string>();
         }
 
-        public override sealed Type Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed Type Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
                 return null!;
@@ -57,14 +57,14 @@ namespace ExtenderApp.Serialization.Formatters
             }
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, Type value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, Type value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
-            _string.Serialize(ref writer, value?.AssemblyQualifiedName ?? string.Empty);
+            _string.Serialize(writer, value?.AssemblyQualifiedName ?? string.Empty);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, Type value)
@@ -84,7 +84,7 @@ namespace ExtenderApp.Serialization.Formatters
                 return NilLength;
             }
 
-            return _string.GetLength(value.AssemblyQualifiedName);
+            return _string.GetLength(value.AssemblyQualifiedName ?? string.Empty);
         }
     }
 }

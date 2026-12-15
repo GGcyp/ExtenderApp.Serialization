@@ -1,6 +1,6 @@
-﻿using System.Reflection;
+using System.Buffers;
+using System.Reflection;
 using System.Runtime.CompilerServices;
-using ExtenderApp.Buffer;
 using ExtenderApp.Serialization.Abstractions;
 using ExtenderApp.Serialization.Contracts;
 
@@ -17,7 +17,7 @@ namespace ExtenderApp.Serialization.Formatters
     /// 针对类型 <typeparamref name="T"/> 的二进制序列化/反序列化抽象基类（中间层）。 封装共享功能（如常用标记读写及 <see cref="BinaryOptions"/> 配置），由具体派生类实现类型特定的读写逻辑。
     /// </summary>
     /// <remarks>
-    /// 本基类支持基于 <see cref="AbstractBuffer{byte}"/> 序列与基于 <see cref="SpanWriter{byte}"/> / <see cref="SpanReader{byte}"/> 的双重读写接口。
+    /// 本基类支持基于 <see cref="IBufferWriter{byte}"/> / <see cref="SequenceReader{byte}"/> 的顺序缓冲读写与基于 <see cref="SpanWriter{byte}"/> / <see cref="SpanReader{byte}"/> 的栈上读写双接口。
     /// 实现者可以直接操作栈上写入器（按引用传递）以实现高性能零拷贝解析，同时也提供对顺序缓冲的兼容性处理。 实现者在重写抽象方法时，应确保对位置推进语义（Advance/Consumed）的遵守。
     /// </remarks>
     /// <typeparam name="T">要序列化/反序列化的目标类型。</typeparam>
@@ -31,11 +31,11 @@ namespace ExtenderApp.Serialization.Formatters
         protected delegate void SerializeSpanMethod(ref SpanWriter<byte> writer, T value);
 
         /// <summary>
-        /// 在顺序缓冲适配器（ <see cref="BinaryWriterAdapter"/>）上序列化值的方法签名（委托）。 实现者应在写入后推进适配器的写入位置。
+        /// 在顺序缓冲写入器（ <see cref="IBufferWriter{byte}"/>，PipeWriter 即其实现）上序列化值的方法签名（委托）。 实现者应在写入后推进写入位置。
         /// </summary>
-        /// <param name="writer">目标顺序缓冲写入适配器（按引用传递）。</param>
+        /// <param name="writer">目标顺序缓冲写入器。</param>
         /// <param name="value">要序列化的实例值。</param>
-        protected delegate void SerializeWriterMethod(ref BinaryWriterAdapter writer, T value);
+        protected delegate void SerializeWriterMethod(IBufferWriter<byte> writer, T value);
 
         /// <summary>
         /// 在栈上读取器（ <see cref="SpanReader{byte}"/>）上反序列化值的方法签名（委托）。 实现者应在读取后推进读取器的位置并返回解析得到的实例。
@@ -45,11 +45,11 @@ namespace ExtenderApp.Serialization.Formatters
         protected delegate T DeserializeSpanMethod(ref SpanReader<byte> reader);
 
         /// <summary>
-        /// 在顺序缓冲读取适配器（ <see cref="BinaryReaderAdapter"/>）上反序列化值的方法签名（委托）。 实现者应在读取后推进适配器的已消费位置并返回解析得到的实例。
+        /// 在顺序缓冲读取器（ <see cref="SequenceReader{byte}"/>）上反序列化值的方法签名（委托）。 实现者应在读取后推进读取器的已消费位置并返回解析得到的实例。
         /// </summary>
-        /// <param name="reader">来源顺序缓冲读取适配器（按引用传递）。</param>
+        /// <param name="reader">来源顺序缓冲读取器（按引用传递）。</param>
         /// <returns>反序列化得到的 <typeparamref name="T"/> 实例。</returns>
-        protected delegate T DeserializeReaderMethod(ref BinaryReaderAdapter reader);
+        protected delegate T DeserializeReaderMethod(ref SequenceReader<byte> reader);
 
         /// <summary>
         /// 计算序列化指定值所需字节数的方法签名（委托）。 返回值可以是精确长度或合理的估算值，供预分配缓冲时使用。
@@ -69,7 +69,7 @@ namespace ExtenderApp.Serialization.Formatters
         protected const int NilLength = 1;
 
         /// <summary>
-        /// 当前格式化器的序列化/反序列化/长度计算方法的信息详情（线程安全，延迟初始化）。 包含基于 AbstractBuffer 和基于 Span 的方法信息。 通过反射获取并缓存相关方法的 MethodInfo，以支持动态调用和性能优化。 派生类无需直接操作此字段，而是通过
+        /// 当前格式化器的序列化/反序列化/长度计算方法的信息详情（线程安全，延迟初始化）。 包含基于顺序缓冲（IBufferWriter/SequenceReader）和基于 Span 的方法信息。 通过反射获取并缓存相关方法的 MethodInfo，以支持动态调用和性能优化。 派生类无需直接操作此字段，而是通过
         /// <see cref="MethodInfoDetails"/> 属性访问。 该字段在第一次访问时会被初始化，并在后续访问中复用以避免重复反射开销。
         /// </summary>
         private BinaryFormatterMethodInfoDetails _methodInfoDetails;
@@ -120,9 +120,9 @@ namespace ExtenderApp.Serialization.Formatters
         public abstract void Serialize(ref SpanWriter<byte> writer, T value);
 
         /// <inheritdoc/>
-        /// <param name="buffer">目标顺序缓冲，数据将被写入该缓冲并推进其写入位置。</param>
+        /// <param name="writer">目标顺序缓冲写入器（IBufferWriter），数据将被写入该缓冲并推进其写入位置。</param>
         /// <param name="value">要序列化的实例值。</param>
-        public abstract void Serialize(ref BinaryWriterAdapter writer, T value);
+        public abstract void Serialize(IBufferWriter<byte> writer, T value);
 
         /// <inheritdoc/>
         /// <param name="reader">来源栈上读取器（按引用），方法将在读取后推进其位置。</param>
@@ -130,9 +130,9 @@ namespace ExtenderApp.Serialization.Formatters
         public abstract T Deserialize(ref SpanReader<byte> reader);
 
         /// <inheritdoc/>
-        /// <param name="reader">来源顺序缓冲读取器，方法将从中读取数据并推进其已消费位置。</param>
+        /// <param name="reader">来源顺序缓冲读取器（SequenceReader），方法将从中读取数据并推进其已消费位置。</param>
         /// <returns>反序列化得到的 <typeparamref name="T"/> 实例。</returns>
-        public abstract T Deserialize(ref BinaryReaderAdapter reader);
+        public abstract T Deserialize(ref SequenceReader<byte> reader);
 
         /// <summary>
         /// 获取序列化指定值所需的字节数（可以是精确值或合理估算）。 派生类必须实现此方法。
@@ -197,7 +197,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="reader">来源顺序缓冲读取适配器。</param>
         /// <returns>若匹配数组标记返回 true，否则返回 false。</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static bool TryReadArrayHeader(ref BinaryReaderAdapter reader)
+        protected static bool TryReadArrayHeader(ref SequenceReader<byte> reader)
         {
             return TryReadMark(ref reader, BinaryOptions.Array);
         }
@@ -208,7 +208,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="reader">来源顺序缓冲读取适配器。</param>
         /// <returns>若匹配字典头标记返回 true，否则返回 false。</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static bool TryReadMapHeader(ref BinaryReaderAdapter reader)
+        protected static bool TryReadMapHeader(ref SequenceReader<byte> reader)
         {
             return TryReadMark(ref reader, BinaryOptions.MapHeader);
         }
@@ -219,7 +219,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="reader">来源顺序缓冲读取适配器。</param>
         /// <returns>若匹配 Nil 标记返回 true，否则返回 false。</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static bool TryReadNil(ref BinaryReaderAdapter reader)
+        protected static bool TryReadNil(ref SequenceReader<byte> reader)
         {
             return TryReadMark(ref reader, BinaryOptions.Nil);
         }
@@ -231,7 +231,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="mark">期望的标记字节。</param>
         /// <returns>匹配成功返回 true，否则返回 false。</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static bool TryReadMark(ref BinaryReaderAdapter reader, byte mark)
+        protected static bool TryReadMark(ref SequenceReader<byte> reader, byte mark)
         {
             if (reader.TryPeek(out byte value) && value == mark)
             {
@@ -287,7 +287,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// </summary>
         /// <param name="writer">目标顺序缓冲写入适配器（按引用传递）。</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static void WriteArrayHeader(ref BinaryWriterAdapter writer)
+        protected static void WriteArrayHeader(IBufferWriter<byte> writer)
         {
             writer.Write(BinaryOptions.Array);
         }
@@ -297,7 +297,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// </summary>
         /// <param name="writer">目标栈上写入器。</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static void WriteMapHeader(ref BinaryWriterAdapter writer)
+        protected static void WriteMapHeader(IBufferWriter<byte> writer)
         {
             writer.Write(BinaryOptions.MapHeader);
         }
@@ -307,7 +307,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// </summary>
         /// <param name="writer">目标栈上写入器。</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static void WriteNil(ref BinaryWriterAdapter writer)
+        protected static void WriteNil(IBufferWriter<byte> writer)
         {
             writer.Write(BinaryOptions.Nil);
         }
@@ -318,7 +318,7 @@ namespace ExtenderApp.Serialization.Formatters
         /// <param name="writer">目标顺序缓冲写入适配器（按引用传递）。</param>
         /// <param name="mark">要写入的标记字节。</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        protected static void WriteMark(ref BinaryWriterAdapter writer, byte mark)
+        protected static void WriteMark(IBufferWriter<byte> writer, byte mark)
         {
             writer.Write(mark);
         }

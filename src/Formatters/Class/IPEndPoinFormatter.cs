@@ -1,6 +1,6 @@
+using System.Buffers;
 using System.Net;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters.Class
 {
@@ -18,7 +18,7 @@ namespace ExtenderApp.Serialization.Formatters.Class
             _int = resolver.GetFormatter<int>();
         }
 
-        public override sealed IPEndPoint Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed IPEndPoint Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -42,16 +42,16 @@ namespace ExtenderApp.Serialization.Formatters.Class
             return new IPEndPoint(address, port);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, IPEndPoint value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, IPEndPoint value)
         {
             if (value == null)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            _address.Serialize(ref writer, value.Address);
-            _int.Serialize(ref writer, value.Port);
+            _address.Serialize(writer, value.Address);
+            _int.Serialize(writer, value.Port);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, IPEndPoint value)
@@ -73,7 +73,7 @@ namespace ExtenderApp.Serialization.Formatters.Class
                 return NilLength;
             }
 
-            return _int.DefaultLength + _address.GetLength(value.Address);
+            return _int.GetLength(value.Port) + _address.GetLength(value.Address);
         }
     }
 }

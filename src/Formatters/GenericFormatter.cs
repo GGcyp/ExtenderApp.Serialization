@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization.Formatters
@@ -19,9 +19,9 @@ namespace ExtenderApp.Serialization.Formatters
 
         public override sealed int DefaultLength => _innerFormatter.DefaultLength;
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, T value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, T value)
         {
-            _innerFormatter.Serialize(ref writer, value);
+            _innerFormatter.Serialize(writer, value);
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, T value)
@@ -29,7 +29,7 @@ namespace ExtenderApp.Serialization.Formatters
             _innerFormatter.Serialize(ref writer, value);
         }
 
-        public override sealed T Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed T Deserialize(ref SequenceReader<byte> reader)
         {
             return _innerFormatter.Deserialize(ref reader);
         }

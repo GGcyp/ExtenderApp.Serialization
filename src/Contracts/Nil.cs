@@ -66,7 +66,7 @@ namespace ExtenderApp.Serialization.Contracts
         /// <summary>
         /// 重写Equals方法，支持与object类型的比较
         /// </summary>
-        public override bool Equals([NotNull] object obj)
+        public override bool Equals(object? obj)
         {
             return obj is Nil && Equals((Nil)obj);
         }

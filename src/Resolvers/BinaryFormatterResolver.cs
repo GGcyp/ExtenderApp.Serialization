@@ -8,7 +8,8 @@ namespace ExtenderApp.Serialization
     /// </summary>
     public sealed class BinaryFormatterResolver
     {
-        private readonly Dictionary<Type, BinaryFormatter> _formmaterDict;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Type, BinaryFormatter> _formatters;
+        private readonly HashSet<Type> _building = new();
 
         private readonly BinaryFormatterStore _store;
 
@@ -20,9 +21,11 @@ namespace ExtenderApp.Serialization
         /// <param name="store"> 格式化器注册表。 </param>
         public BinaryFormatterResolver(BinaryFormatterStore store)
         {
-            _formmaterDict = new();
-            _store = store;
-            _formatCreator = new(store);
+            _formatters = new();
+            ArgumentNullException.ThrowIfNull(store);
+            _store = new BinaryFormatterStore();
+            _formatCreator = new(_store);
+            foreach (var entry in store) _store[entry.Key] = entry.Value;
         }
 
         /// <summary>
@@ -38,75 +41,83 @@ namespace ExtenderApp.Serialization
         /// </summary>
         public BinaryFormatter GetFormatter(Type type)
         {
-            if (!_formmaterDict.TryGetValue(type, out var formatter))
+            if (!_formatters.TryGetValue(type, out var formatter))
             {
-                lock (_formmaterDict)
+                lock (_formatters)
                 {
-                    if (_formmaterDict.TryGetValue(type, out formatter))
+                    if (_formatters.TryGetValue(type, out formatter))
                     {
                         return formatter;
                     }
 
-                    BinaryFormatter? resolved = null;
-                    var skipFinalAdd = false;
-
-                    if (!_store.TryGetValue(type, out var details))
-                    {
-                        var formatterType = _formatCreator.CreatFormatter(type);
-                        if (formatterType is null)
-                            throw new InvalidOperationException($"未找到转换器类型：{type.FullName}.");
-
-                        resolved = CreateFormatterInstance(formatterType, this);
-                    }
-                    else
-                    {
-                        if (details!.FormatterTypes.Count == 0)
-                        {
-                            throw new ArgumentNullException($"转换器类型为空：{type}");
-                        }
-
-                        if (details.IsVersionDataFormatter)
-                        {
-                            var managerType = typeof(VersionDataFormatterManager<>).MakeGenericType(details.BinaryType);
-                            var managerObj = Activator.CreateInstance(managerType, this)
-                                ?? throw new InvalidOperationException($"无法创建版本数据转换器管理器：{managerType.FullName}");
-                            dynamic dynManager = managerObj;
-                            for (int i = 0; i < details.FormatterTypes.Count; i++)
-                            {
-                                var vdFormatter = CreateFormatterInstance(details.FormatterTypes[i], this);
-                                dynManager.AddFormatter(vdFormatter);
-                            }
-
-                            _formmaterDict.Add(details.VersionDataBinaryType!, (BinaryFormatter)managerObj);
-                            var proxyType = typeof(VersionDataPayloadFormatterProxy<>).MakeGenericType(details.BinaryType);
-                            var proxyObj = Activator.CreateInstance(proxyType, managerObj)
-                                ?? throw new InvalidOperationException($"无法创建版本载荷代理格式化器：{proxyType.FullName}");
-                            _formmaterDict.Add(details.BinaryType, (BinaryFormatter)proxyObj);
-
-                            if (type == details.VersionDataBinaryType)
-                                resolved = (BinaryFormatter)managerObj;
-                            else if (type == details.BinaryType)
-                                resolved = (BinaryFormatter)proxyObj;
-                            else
-                                throw new InvalidOperationException($"版本化注册与请求类型不一致：{type.FullName}");
-
-                            skipFinalAdd = true;
-                        }
-                        else
-                        {
-                            var formatterType = details.FormatterTypes[0];
-                            resolved = CreateFormatterInstance(formatterType, this);
-                        }
-                    }
-
-                    formatter = resolved;
-                    if (formatter == null)
-                        throw new ArgumentNullException($"未找到：{type.FullName} 的格式转换器");
-
-                    if (!skipFinalAdd)
-                        _formmaterDict.Add(type, formatter);
+                    if (!_building.Add(type)) throw new NotSupportedException($"Recursive legacy type: {type}");
+                    try { return Build(type); }
+                    finally { _building.Remove(type); }
                 }
             }
+            return formatter;
+        }
+
+        private BinaryFormatter Build(Type type)
+        {
+            BinaryFormatter? resolved = null;
+            var skipFinalAdd = false;
+
+            if (!_store.TryGetValue(type, out var details))
+            {
+                var formatterType = _formatCreator.CreatFormatter(type);
+                if (formatterType is null)
+                    throw new InvalidOperationException($"未找到转换器类型：{type.FullName}.");
+
+                resolved = CreateFormatterInstance(formatterType, this);
+            }
+            else
+            {
+                if (details!.FormatterTypes.Count == 0)
+                {
+                    throw new ArgumentNullException($"转换器类型为空：{type}");
+                }
+
+                if (details.IsVersionDataFormatter)
+                {
+                    var managerType = typeof(VersionDataFormatterManager<>).MakeGenericType(details.BinaryType);
+                    var managerObj = Activator.CreateInstance(managerType, this)
+                        ?? throw new InvalidOperationException($"无法创建版本数据转换器管理器：{managerType.FullName}");
+                    var manager = (ILegacyVersionManager)managerObj;
+                    for (int i = 0; i < details.FormatterTypes.Count; i++)
+                    {
+                        var vdFormatter = CreateFormatterInstance(details.FormatterTypes[i], this);
+                        manager.AddFormatter(vdFormatter);
+                    }
+
+                        var proxyType = typeof(VersionDataPayloadFormatterProxy<>).MakeGenericType(details.BinaryType);
+                    var proxyObj = Activator.CreateInstance(proxyType, managerObj)
+                        ?? throw new InvalidOperationException($"无法创建版本载荷代理格式化器：{proxyType.FullName}");
+                    _formatters.TryAdd(details.VersionDataBinaryType!, (BinaryFormatter)managerObj);
+                _formatters.TryAdd(details.BinaryType, (BinaryFormatter)proxyObj);
+
+                    if (type == details.VersionDataBinaryType)
+                        resolved = (BinaryFormatter)managerObj;
+                    else if (type == details.BinaryType)
+                        resolved = (BinaryFormatter)proxyObj;
+                    else
+                        throw new InvalidOperationException($"版本化注册与请求类型不一致：{type.FullName}");
+
+                    skipFinalAdd = true;
+                }
+                else
+                {
+                    var formatterType = details.FormatterTypes[0];
+                    resolved = CreateFormatterInstance(formatterType, this);
+                }
+            }
+
+            var formatter = resolved;
+            if (formatter == null)
+                throw new ArgumentNullException($"未找到：{type.FullName} 的格式转换器");
+
+            if (!skipFinalAdd)
+                _formatters.TryAdd(type, formatter);
             return formatter;
         }
 

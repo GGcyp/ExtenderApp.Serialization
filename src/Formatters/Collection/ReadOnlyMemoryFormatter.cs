@@ -1,6 +1,6 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -13,7 +13,7 @@ namespace ExtenderApp.Serialization.Formatters
             _memory = GetFormatter<Memory<T>>();
         }
 
-        public override sealed ReadOnlyMemory<T> Deserialize(ref BinaryReaderAdapter reader)
+        public override sealed ReadOnlyMemory<T> Deserialize(ref SequenceReader<byte> reader)
         {
             if (TryReadNil(ref reader))
             {
@@ -33,15 +33,15 @@ namespace ExtenderApp.Serialization.Formatters
             return _memory.Deserialize(ref reader);
         }
 
-        public override sealed void Serialize(ref BinaryWriterAdapter writer, ReadOnlyMemory<T> value)
+        public override sealed void Serialize(IBufferWriter<byte> writer, ReadOnlyMemory<T> value)
         {
             if (value.IsEmpty)
             {
-                WriteNil(ref writer);
+                WriteNil(writer);
                 return;
             }
 
-            _memory.Serialize(ref writer, MemoryMarshal.AsMemory(value));
+            _memory.Serialize(writer, MemoryMarshal.AsMemory(value));
         }
 
         public override sealed void Serialize(ref SpanWriter<byte> writer, ReadOnlyMemory<T> value)

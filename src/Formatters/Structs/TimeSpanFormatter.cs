@@ -1,5 +1,5 @@
+using System.Buffers;
 using ExtenderApp.Serialization.Abstractions;
-using ExtenderApp.Buffer;
 
 namespace ExtenderApp.Serialization.Formatters
 {
@@ -21,12 +21,12 @@ namespace ExtenderApp.Serialization.Formatters
             _long.Serialize(ref writer, value.Ticks);
         }
 
-        public override void Serialize(ref BinaryWriterAdapter writer, TimeSpan value)
+        public override void Serialize(IBufferWriter<byte> writer, TimeSpan value)
         {
-            _long.Serialize(ref writer, value.Ticks);
+            _long.Serialize(writer, value.Ticks);
         }
 
-        public override TimeSpan Deserialize(ref BinaryReaderAdapter reader)
+        public override TimeSpan Deserialize(ref SequenceReader<byte> reader)
         {
             return new TimeSpan(_long.Deserialize(ref reader));
         }
