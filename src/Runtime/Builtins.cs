@@ -100,7 +100,7 @@ internal static class Builtins
         return result;
     }
 
-    internal static IBinaryFormatter<T> Create<T>()
+    internal static IBinaryFormatter<T> Create<T>(SerializationContext context)
     {
         var type = typeof(T);
         if (Scalars.TryGetValue(type, out var scalar)) return (IBinaryFormatter<T>)scalar;
@@ -125,7 +125,7 @@ internal static class Builtins
         if (type.IsAbstract || type.IsArray || type == typeof(object) || type.IsPointer ||
             typeof(Delegate).IsAssignableFrom(type) || typeof(System.Collections.IEnumerable).IsAssignableFrom(type))
             throw new NotSupportedException($"请为 {type} 注册格式化器。");
-        return new ObjectCodec<T>();
+        return new ObjectCodec<T>(context);
     }
 
     private static IBinaryFormatter<T> Construct<T>(Type definition, params Type[] arguments)

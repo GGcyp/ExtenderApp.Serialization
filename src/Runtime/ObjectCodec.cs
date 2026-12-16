@@ -3,19 +3,20 @@ using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization;
 
-/// <summary>编译访问器时不解析子类型，支持 Node.Next 等递归类型的有限实例。</summary>
+/// <summary>按契约编译整组成员，不预先展开子类型，允许 Node.Next 等递归模型。</summary>
 internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
 {
-    private delegate void WriteMember(ref BinaryWriter writer, T instance);
-    private delegate void ReadMember(ref BinaryReader reader, ref T instance);
-    private sealed record Accessor(int Id, bool Required, WriteMember Write, ReadMember Read);
+    private delegate void WriteObject(ref BinaryWriter writer, T instance);
+    private delegate void ReadMembers(ref BinaryReader reader, ref T item, int id, scoped Span<bool> seen);
 
-    private readonly Func<T> _create;
     private readonly BinaryLayout _layout;
-    private readonly Accessor[] _members;
-    private readonly Dictionary<int, int> _indices = [];
+    private readonly int _memberCount;
+    private readonly (int Index, int Id)[] _required;
+    private readonly WriteObject _write;
+    private readonly Func<T> _create;
+    private readonly ReadMembers _read;
 
-    internal ObjectCodec()
+    internal ObjectCodec(SerializationContext context)
     {
         var type = typeof(T);
         if (!type.IsValueType && type.GetConstructor(Type.EmptyTypes) is null)
@@ -24,35 +25,81 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
         var contract = new ObjectContract(type);
         _layout = contract.Layout;
         _create = Expression.Lambda<Func<T>>(Expression.New(type)).Compile();
-        _members = contract.Members.Select(Compile).ToArray();
-        for (int i = 0; i < _members.Length; i++) _indices.Add(_members[i].Id, i);
+        _memberCount = contract.Members.Length;
+        _required = contract.Members.Select((m, i) => (Member: m, Index: i))
+            .Where(x => x.Member.Required).Select(x => (x.Index, x.Member.Id)).ToArray();
+        (_write, _read) = Compile(context, contract);
     }
 
-    private static Accessor Compile(MemberContract member)
+    // 这些标量的读写方法以 CLR 类型名结尾，且不会继续递归。用户注册始终优先。
+    private static bool IsDirectScalar(SerializationContext context, Type type)
+        => (type == typeof(int) || type == typeof(uint) || type == typeof(long) || type == typeof(ulong) ||
+            type == typeof(bool) || type == typeof(float) || type == typeof(double) || type == typeof(string))
+           && !context.HasOverride(type);
+
+    private static (WriteObject, ReadMembers) Compile(SerializationContext context, ObjectContract contract)
     {
         var writer = Expression.Parameter(typeof(BinaryWriter).MakeByRefType());
-        var source = Expression.Parameter(typeof(T));
-        var write = Expression.Call(writer, nameof(BinaryWriter.Write), [member.Type],
-            Expression.MakeMemberAccess(source, member.Member));
         var reader = Expression.Parameter(typeof(BinaryReader).MakeByRefType());
-        var destination = Expression.Parameter(typeof(T).MakeByRefType());
-        var assign = Expression.Assign(Expression.MakeMemberAccess(destination, member.Member),
-            Expression.Call(reader, nameof(BinaryReader.Read), [member.Type]));
+        var source = Expression.Parameter(typeof(T));
+        var item = Expression.Parameter(typeof(T).MakeByRefType());
+        var field = Expression.Parameter(typeof(int));
+        var seen = Expression.Parameter(typeof(Span<bool>));
+        var writes = new List<Expression>();
+        var reads = new List<Expression>();
+        var cases = new List<SwitchCase>();
+        bool tagged = contract.Layout == BinaryLayout.Tagged;
 
-        return new(member.Id, member.Required,
-            Expression.Lambda<WriteMember>(write, writer, source).Compile(),
-            Expression.Lambda<ReadMember>(assign, reader, destination).Compile());
+        for (int i = 0; i < contract.Members.Length; i++)
+        {
+            var member = contract.Members[i];
+            var id = Expression.Constant(member.Id);
+            if (tagged) writes.Add(Expression.Call(writer, nameof(BinaryWriter.WriteFieldId), null, id));
+
+            var value = Expression.MakeMemberAccess(source, member.Member);
+            Expression read;
+            if (IsDirectScalar(context, member.Type))
+            {
+                writes.Add(Expression.Call(writer, "Write" + member.Type.Name, null, value));
+                read = Expression.Block(Expression.Call(reader, nameof(BinaryReader.CheckDepth), null),
+                    Expression.Call(reader, "Read" + member.Type.Name, null));
+            }
+            else
+            {
+                writes.Add(Expression.Call(writer, nameof(BinaryWriter.Write), [member.Type], value));
+                read = Expression.Call(reader, nameof(BinaryReader.Read), [member.Type]);
+            }
+
+            var assign = Expression.Assign(Expression.MakeMemberAccess(item, member.Member), read);
+            if (!tagged) reads.Add(assign);
+            else
+            {
+                var mark = Expression.Call(typeof(ObjectCodec<T>), nameof(MarkSeen), null, seen, Expression.Constant(i), id);
+                cases.Add(Expression.SwitchCase(Expression.Block(mark, assign, Expression.Empty()), id));
+            }
+        }
+
+        if (tagged)
+        {
+            // 按实际字段编号分派，允许乱序、缺省和未知字段。
+            reads.Add(Expression.Switch(field, Expression.Call(reader, nameof(BinaryReader.Skip), null), cases.ToArray()));
+        }
+        return (Expression.Lambda<WriteObject>(Expression.Block(writes), writer, source).Compile(),
+            Expression.Lambda<ReadMembers>(Expression.Block(reads), reader, item, field, seen).Compile());
+    }
+
+    private static void MarkSeen(Span<bool> seen, int index, int id)
+    {
+        if (seen[index]) throw new InvalidDataException($"重复字段 {id}。");
+        seen[index] = true;
     }
 
     public void Serialize(ref BinaryWriter writer, T value)
     {
         if (value is null) { writer.WriteNil(); return; }
-        writer.WriteObjectHeader(_members.Length, _layout);
-        foreach (var member in _members)
-        {
-            if (_layout == BinaryLayout.Tagged) writer.WriteFieldId(member.Id);
-            member.Write(ref writer, value);
-        }
+        writer.WriteObjectHeader(_memberCount, _layout);
+        if (_memberCount != 0) writer.CheckDepth();
+        _write(ref writer, value);
     }
 
     public T Deserialize(ref BinaryReader reader)
@@ -62,24 +109,17 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
         var item = _create();
         if (_layout == BinaryLayout.Compact)
         {
-            if (count != _members.Length) throw new InvalidDataException("紧凑布局成员数量不匹配。");
-            foreach (var member in _members) member.Read(ref reader, ref item);
+            if (count != _memberCount) throw new InvalidDataException("紧凑布局成员数量不匹配。");
+            _read(ref reader, ref item, 0, default);
             return item;
         }
 
-        Span<bool> seen = _members.Length <= 128 ? stackalloc bool[_members.Length] : new bool[_members.Length];
+        Span<bool> seen = _memberCount <= 128 ? stackalloc bool[_memberCount] : new bool[_memberCount];
         seen.Clear();
         for (int i = 0; i < count; i++)
-        {
-            int id = reader.ReadFieldId();
-            if (!_indices.TryGetValue(id, out int index)) { reader.Skip(); continue; }
-            if (seen[index]) throw new InvalidDataException($"重复字段 {id}。");
-            seen[index] = true;
-            _members[index].Read(ref reader, ref item);
-        }
-
-        for (int i = 0; i < _members.Length; i++)
-            if (_members[i].Required && !seen[i]) throw new InvalidDataException($"缺少必填字段 {_members[i].Id}。");
+            _read(ref reader, ref item, reader.ReadFieldId(), seen);
+        foreach (var (index, id) in _required)
+            if (!seen[index]) throw new InvalidDataException($"缺少必填字段 {id}。");
         return item;
     }
 }

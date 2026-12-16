@@ -132,6 +132,43 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void IntegerSequencesMatchScalarEncodingAcrossEverySplit()
+    {
+        int[] values = [int.MinValue, -8193, -8192, -65, -64, -1, 0, 63, 64, 8191, 8192, int.MaxValue];
+        var frame = BinarySerializer.Serialize(values);
+        var scalarPayloads = values.SelectMany(i => BinarySerializer.Serialize(i).Skip(Frame.Size));
+        Assert.Equal(scalarPayloads, frame.Skip(Frame.Size + 2));
+        Assert.Equal(values, RoundTrip(values));
+        Assert.Equal(frame, BinarySerializer.Serialize(values.ToList()));
+        Assert.Equal(frame, BinarySerializer.Serialize(values.AsMemory()));
+        Assert.Equal(frame, BinarySerializer.Serialize<ReadOnlyMemory<int>>(values));
+        for (int i = 1; i < frame.Length; i++)
+        {
+            var head = new Segment(frame.AsMemory(0, i));
+            var end = head.Append(frame.AsMemory(i));
+            var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(head, 0, end, end.Memory.Length));
+            Assert.Equal(values, BinarySerializer.Deserialize<int[]>(ref reader));
+            Assert.True(reader.End);
+        }
+    }
+
+    [Theory]
+    [InlineData("454153210200000000050901038000")]
+    [InlineData("4541532102000000000409010380")]
+    [InlineData("454153210200000000080901038080808010")]
+    public void InvalidArrayIntegersDoNotAdvanceTheReader(string hex)
+    {
+        var frame = Convert.FromHexString(hex);
+        Assert.Equal(BinaryReadStatus.InvalidData, BinarySerializer.TryDeserialize<int[]>(frame, out _, out var n));
+        Assert.Equal(0, n);
+        var head = new Segment(frame.AsMemory(0, frame.Length - 1));
+        var end = head.Append(frame.AsMemory(frame.Length - 1));
+        var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(head, 0, end, 1));
+        try { BinarySerializer.Deserialize<int[]>(ref reader); Assert.Fail("应拒绝非法整数"); }
+        catch (InvalidDataException) { Assert.Equal(0, reader.Consumed); }
+    }
+
+    [Fact]
     public void AllSegmentBoundariesAndConcatenatedFrames()
     {
         var value = new Dictionary<string, double[]> { [new string('中', 86)] = [1.5d, 0, Math.PI] };

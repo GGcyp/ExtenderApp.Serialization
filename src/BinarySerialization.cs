@@ -40,12 +40,25 @@ public sealed class BinarySerialization
 
     public byte[] Serialize<T>(T value, int? targetVersion)
     {
+        // 内置字节块的帧长已知，直接填满结果数组，避免中间缓冲和第二次复制。
+        if (typeof(T) == typeof(byte[]) && value is byte[] bytes && targetVersion is null &&
+            _context is not null && _context.Get<T>().UsesBuiltin)
+        {
+            int size = 1 + BinaryWriter.VarSize((uint)bytes.Length) + bytes.Length;
+            if (size > _context.Options.MaxPayloadBytes) throw new InvalidDataException("超过最大帧长度。");
+            var frame = GC.AllocateUninitializedArray<byte>(Frame.Size + size);
+            Frame.Write(frame, size);
+            var writer = new BinaryWriter(_context, frame.AsSpan(Frame.Size));
+            writer.WriteBytes(bytes);
+            return frame;
+        }
+
         var sequence = Encode(value, targetVersion);
         try
         {
             var header = _context is null ? 0 : Frame.Size;
             int length = sequence.Written;
-            var result = new byte[checked(length + header)];
+            var result = GC.AllocateUninitializedArray<byte>(checked(length + header));
             if (header != 0) Frame.Write(result, length);
             sequence.WrittenSpan.CopyTo(result.AsSpan(header));
             return result;
@@ -55,7 +68,7 @@ public sealed class BinarySerialization
 
     private PooledWriter Encode<T>(T value, int? target)
     {
-        var sequence = new PooledWriter();
+        var sequence = _context is null ? new PooledWriter() : PooledWriter.Rent();
         try
         {
             if (_context is null)

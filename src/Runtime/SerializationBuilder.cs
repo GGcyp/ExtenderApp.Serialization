@@ -131,6 +131,9 @@ internal sealed class SerializationContext(
             static (_, context) => new Lazy<object>(() => context.Create<T>()), this).Value;
     }
 
+    internal bool HasOverride(Type type) => formatters.ContainsKey(type) || versions.ContainsKey(type) ||
+        (type.IsGenericType && generics.ContainsKey(type.GetGenericTypeDefinition()));
+
     private VersionPlan<T> Create<T>()
     {
         var type = typeof(T);
@@ -140,7 +143,7 @@ internal sealed class SerializationContext(
         else if (type.IsGenericType && generics.TryGetValue(type.GetGenericTypeDefinition(), out var generic))
             body = (IBinaryFormatter<T>)Activator.CreateInstance(generic.MakeGenericType(type.GenericTypeArguments))!;
 
-        return new VersionPlan<T>(body, versions.GetValueOrDefault(type) ?? [],
+        return new VersionPlan<T>(this, body, versions.GetValueOrDefault(type) ?? [],
             type.GetCustomAttribute<BinaryObjectAttribute>());
     }
 }

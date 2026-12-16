@@ -7,6 +7,7 @@
 - [协议规范和固定字节样本](docs/protocol-v2.md)
 - [对象契约、自定义格式化器和运行环境](docs/formatters.md)
 - [旧数据迁移、版本匹配和指定版本写入](docs/versioning.md)
+- [性能数据、首次调用开销和复测方法](docs/performance.md)
 
 ## 构建和引用
 
@@ -97,7 +98,7 @@ using (buffer)
 }
 ```
 
-固定空间写入直接在目标 Span 内完成。返回数组、池化结果或写入 `IBufferWriter<byte>` 时，会先在独占的池化临时数组中生成载荷，再提交长度和内容。分段读取不需要合并整帧，跨段的 UTF-8 字符串临时租用数组。
+固定空间写入直接在目标 Span 内完成。使用内置格式序列化非空引用的根 `byte[]` 并返回数组时，写入器根据已知长度一次分配并填充结果。其余返回数组、池化结果或写入 `IBufferWriter<byte>` 的 V2 调用会先在独占的池化临时数组中生成载荷，再提交长度和内容。分段读取不需要合并整帧，跨段的 UTF-8 字符串临时租用数组。
 
 ### 失败处理
 
@@ -122,6 +123,7 @@ V2 的 ref 读取器只在整帧成功时推进。`TryDeserialize` 适合接收�
 | `src/Contracts/`、`src/Versioning/` | 字段契约、版本匹配和迁移 |
 | `src/Resolvers/`、`src/Formatters/` | 旧协议实现，供历史数据和旧调用方使用 |
 | `test/ExtenderApp.Serialization.Tests/` | 协议样本、边界、并发、版本和旧存档回归测试 |
+| `benchmarks/` | 独立的 BenchmarkDotNet 基准和首次调用测量 |
 
 ## 许可证
 

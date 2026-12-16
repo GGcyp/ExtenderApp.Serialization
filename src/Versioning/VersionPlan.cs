@@ -21,6 +21,7 @@ internal sealed class VersionPlan<T>
     private readonly Dictionary<int, IMigration<T>> _migrations = [];
     private readonly int _current;
     internal IBinaryFormatter<T> Body { get; }
+    internal bool UsesBuiltin { get; }
     internal bool Independent { get; }
     internal int Current => _current;
 
@@ -29,7 +30,7 @@ internal sealed class VersionPlan<T>
 
     internal bool CanWrite(int version) => version > 0 && Resolve(version, true) is not null;
 
-    internal VersionPlan(IBinaryFormatter<T>? body, object[] entries, BinaryObjectAttribute? contract)
+    internal VersionPlan(SerializationContext context, IBinaryFormatter<T>? body, object[] entries, BinaryObjectAttribute? contract)
     {
         _versions = entries.OfType<IVersionFormatter<T>>().OrderByDescending(f => f.Version).ToArray();
         HashSet<int> ids = [];
@@ -56,7 +57,8 @@ internal sealed class VersionPlan<T>
         }
         Independent = contract?.Independent == true || _versions.Length != 0;
         if (Independent && _current == 0) throw new InvalidOperationException("独立版本对象需要正版本号。");
-        Body = body ?? Builtins.Create<T>();
+        UsesBuiltin = body is null;
+        Body = body ?? Builtins.Create<T>(context);
     }
 
     private IBinaryFormatter<T>? Resolve(int version, bool write)

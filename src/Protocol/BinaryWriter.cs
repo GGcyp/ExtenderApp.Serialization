@@ -57,10 +57,12 @@ public ref struct BinaryWriter
         Commit(value.Length);
     }
 
-    private void Mark(Token token)
+    private void Mark(Token token) => WriteByte((byte)token);
+
+    private void WriteByte(byte value)
     {
         var span = Reserve(1);
-        if (!_countOnly) span[0] = (byte)token;
+        if (!_countOnly) span[0] = value;
         Commit(1);
     }
 
@@ -181,7 +183,7 @@ public ref struct BinaryWriter
     public void WriteFieldId(int id)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
-        if (id < 128) { Mark((Token)id); return; }
+        if (id < 128) { WriteByte((byte)id); return; }
         int size = VarSize((uint)id);
         var bytes = Reserve(size);
         if (!_countOnly) PutVarUInt(bytes, (uint)id);
@@ -203,6 +205,27 @@ public ref struct BinaryWriter
     /// <summary>使用当前环境解析嵌套类型，遵循深度限制和独立版本策略。</summary>
     public void Write<T>(T value) => WriteValue(value, null);
 
+    internal VersionPlan<T> Plan<T>() => _context.Get<T>();
+
+    internal readonly void CheckDepth()
+    {
+        if (_depth >= _context.Options.MaxDepth) throw new InvalidDataException("超出嵌套深度限制。");
+    }
+
+    internal void EnterDepth()
+    {
+        CheckDepth();
+        _depth++;
+    }
+
+    internal void ExitDepth() => _depth--;
+
+    internal void WriteElement<T>(VersionPlan<T> plan, T value)
+    {
+        if (plan.Independent) plan.Write(ref this, value, null);
+        else WriteBody(plan.Body, value);
+    }
+
     internal void WriteBody<T>(IBinaryFormatter<T> formatter, T value)
     {
         int before = Written;
@@ -212,17 +235,16 @@ public ref struct BinaryWriter
 
     internal void WriteValue<T>(T value, int? targetVersion)
     {
-        if (_depth >= _context.Options.MaxDepth) throw new InvalidDataException("超出嵌套深度限制。");
-        bool root = _depth++ == 0;
+        EnterDepth();
         try
         {
             var codec = _context.Get<T>();
-            if (root || codec.Independent)
+            if (_depth == 1 || codec.Independent)
                 codec.Write(ref this, value, targetVersion);
             else
                 WriteBody(codec.Body, value);
         }
-        finally { _depth--; }
+        finally { ExitDepth(); }
     }
 }
 
