@@ -14,21 +14,32 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
     private delegate void WriteObject(ref BinaryWriter writer, T instance);
 
     /// <summary>
-    /// 按编号读取一个带标记的成员，或依次读取全部紧凑布局成员。
+    /// 读取对象的全部成员，优先按契约顺序读取。
     /// </summary>
     /// <param name="reader">对象读取器。</param>
     /// <param name="item">接收成员值的对象。</param>
-    /// <param name="id">当前字段编号，紧凑布局忽略此值。</param>
+    /// <param name="count">帧中声明的成员数量。</param>
     /// <param name="seen">按契约成员索引排列的已读位图，紧凑布局传入空跨度。</param>
-    private delegate void ReadMembers(ref BinaryReader reader, ref T item, int id, scoped Span<uint> seen);
+    /// <returns>是否已按契约顺序读完全部成员，无需再核对必填项。</returns>
+    private delegate bool ReadMembers(ref BinaryReader reader, ref T item, int count, scoped Span<uint> seen);
 
     private readonly BinaryLayout _layout;
     private readonly int _memberCount;
+    /// <summary>
+    /// 带标记布局按编号分派后需要核对的必填成员。
+    /// </summary>
     private readonly (int Index, int Id)[] _required;
     private readonly WriteObject _write;
     private readonly Func<T> _create;
+    /// <summary>
+    /// 根据对象布局编译的整组成员读取委托。
+    /// </summary>
     private readonly ReadMembers _read;
 
+    /// <summary>
+    /// 解析对象契约，编译读写委托并提取带标记布局的必填项。
+    /// </summary>
+    /// <param name="context">当前序列化上下文。</param>
     internal ObjectCodec(SerializationContext context)
     {
         var type = typeof(T);
@@ -39,10 +50,14 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
         _layout = contract.Layout;
         _create = Expression.Lambda<Func<T>>(Expression.New(type)).Compile();
         _memberCount = contract.Members.Length;
-        _required = contract.Members.Select((m, i) => (Member: m, Index: i))
-            .Where(x => x.Member.Required).Select(x => (x.Index, x.Member.Id)).ToArray();
+        _required = _layout == BinaryLayout.Tagged
+            ? contract.Members.Select((m, i) => (Member: m, Index: i))
+                .Where(x => x.Member.Required).Select(x => (x.Index, x.Member.Id)).ToArray()
+            : [];
         (_write, _read) = Compile(context, contract);
     }
+
+    #region 契约编译
 
     // 这些标量的读写方法以 CLR 类型名结尾，且不会继续递归。用户注册始终优先。
     private static bool IsDirectScalar(SerializationContext context, Type type)
@@ -62,7 +77,12 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
         var reader = Expression.Parameter(typeof(BinaryReader).MakeByRefType());
         var source = Expression.Parameter(typeof(T));
         var item = Expression.Parameter(typeof(T).MakeByRefType());
-        var field = Expression.Parameter(typeof(int));
+        var count = Expression.Parameter(typeof(int));
+        var field = Expression.Variable(typeof(int));
+        var index = Expression.Variable(typeof(int));
+        var dispatch = Expression.Label();
+        var done = Expression.Label(typeof(bool));
+        var readId = Expression.Call(reader, nameof(BinaryReader.ReadFieldId), null);
         var seen = Expression.Parameter(typeof(Span<uint>));
         var writes = new List<Expression>();
         var reads = new List<Expression>();
@@ -90,21 +110,63 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
             }
 
             var assign = Expression.Assign(Expression.MakeMemberAccess(item, member.Member), read);
-            if (!tagged) reads.Add(assign);
-            else
+            if (tagged)
             {
+                // 已消费编号，尚未读取值。转入分派后从该值继续，不重复调用已完成的 setter。
+                reads.Add(Expression.IfThen(Expression.NotEqual(Expression.Assign(field, readId), id),
+                    Expression.Block(Expression.Assign(index, Expression.Constant(i)), Expression.Goto(dispatch))));
                 var mark = Expression.Call(typeof(ObjectCodec<T>), nameof(MarkSeen), null, seen, Expression.Constant(i), id);
                 cases.Add(Expression.SwitchCase(Expression.Block(mark, assign, Expression.Empty()), id));
             }
+            reads.Add(assign);
         }
 
+        Expression body;
         if (tagged)
         {
-            // 按实际字段编号分派，允许乱序、缺省和未知字段。
-            reads.Add(Expression.Switch(field, Expression.Call(reader, nameof(BinaryReader.Skip), null), cases.ToArray()));
+            reads.Add(Expression.Return(done, Expression.Constant(true)));
+            var zero = Expression.Constant(0);
+            var byId = Expression.Switch(field, Expression.Call(reader, nameof(BinaryReader.Skip), null), cases.ToArray());
+            // 数量不等时从首字段开始分派。数量相等但顺序不同时，直接使用已读出的编号和索引。
+            body = Expression.Block(new[] { field, index },
+                Expression.IfThen(Expression.Equal(count, Expression.Constant(contract.Members.Length)), Expression.Block(reads)),
+                Expression.Assign(index, zero),
+                Expression.IfThen(Expression.GreaterThan(count, zero), Expression.Assign(field, readId)),
+                Expression.Label(dispatch),
+                Expression.Call(typeof(ObjectCodec<T>), nameof(InitializeSeen), null, seen, index),
+                Expression.IfThen(Expression.GreaterThan(count, zero),
+                    Expression.Loop(Expression.Block(
+                        byId,
+                        Expression.IfThen(Expression.Equal(Expression.PreIncrementAssign(index), count),
+                            Expression.Return(done, Expression.Constant(false))),
+                        Expression.Assign(field, readId)))),
+                Expression.Label(done, Expression.Constant(false)));
+        }
+        else
+        {
+            reads.Add(Expression.Constant(true));
+            body = Expression.Block(reads);
         }
         return (Expression.Lambda<WriteObject>(Expression.Block(writes), writer, source).Compile(),
-            Expression.Lambda<ReadMembers>(Expression.Block(reads), reader, item, field, seen).Compile());
+            Expression.Lambda<ReadMembers>(body, reader, item, count, seen).Compile());
+    }
+
+    #endregion
+
+    #region 字段校验
+
+    /// <summary>
+    /// 转入编号分派时，将顺序读完的成员标为已见，其余位置清零。
+    /// </summary>
+    /// <param name="seen">按契约成员索引排列的已读位图。</param>
+    /// <param name="prefix">已按顺序读完的成员数量。</param>
+    private static void InitializeSeen(Span<uint> seen, int prefix)
+    {
+        int words = prefix >> 5;
+        seen[..words].Fill(uint.MaxValue);
+        seen[words..].Clear();
+        int bits = prefix & 31;
+        if (bits != 0) seen[words] = (1u << bits) - 1;
     }
 
     /// <summary>
@@ -128,6 +190,10 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
     /// <param name="id">重复的协议字段编号。</param>
     private static void ThrowDuplicate(int id) => throw new InvalidDataException($"重复字段 {id}。");
 
+    #endregion
+
+    #region 对象读写
+
     public void Serialize(ref BinaryWriter writer, T value)
     {
         if (value is null) { writer.WriteNil(); return; }
@@ -145,14 +211,15 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
     {
         if (!typeof(T).IsValueType && reader.TryReadNil()) return default!;
         int count = reader.ReadObjectHeader(_layout);
-        var item = _create();
         if (_layout == BinaryLayout.Compact)
         {
             if (count != _memberCount) throw new InvalidDataException("紧凑布局成员数量不匹配。");
-            _read(ref reader, ref item, 0, default);
-            return item;
+            var compact = _create();
+            _read(ref reader, ref compact, count, default);
+            return compact;
         }
 
+        var item = _create();
         // 保持每层最多 128 字节的栈空间，位图大小只取决于本地契约。
         int words = (_memberCount + 31) >> 5;
         if (words <= 32)
@@ -169,7 +236,7 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
     }
 
     /// <summary>
-    /// 初始化当前对象的位图，读取带标记的字段并验证必填成员。
+    /// 读取带标记的字段，仅在按编号分派后核对必填成员。
     /// </summary>
     /// <param name="reader">对象读取器。</param>
     /// <param name="item">接收字段值的对象。</param>
@@ -177,11 +244,11 @@ internal sealed class ObjectCodec<T> : IBinaryFormatter<T>
     /// <param name="seen">由调用方提供的当前对象的位图空间。</param>
     private void ReadTagged(ref BinaryReader reader, ref T item, int count, scoped Span<uint> seen)
     {
-        seen.Clear();
-        for (int i = 0; i < count; i++)
-            _read(ref reader, ref item, reader.ReadFieldId(), seen);
+        if (_read(ref reader, ref item, count, seen)) return;
         foreach (var (index, id) in _required)
             if ((seen[index >> 5] & (1u << (index & 31))) == 0)
                 throw new InvalidDataException($"缺少必填字段 {id}。");
     }
+
+    #endregion
 }
