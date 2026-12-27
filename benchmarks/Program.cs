@@ -12,6 +12,16 @@ using ExtenderApp.Serialization;
 using ExtenderApp.Serialization.Contracts;
 using Perfolizer.Horology;
 
+if (args is ["--matrix"]) return Matrix.Run();
+if (args is ["--focus", var mask] && OperatingSystem.IsWindows())
+{
+    using var process = Process.GetCurrentProcess();
+    process.ProcessorAffinity = (nint)Convert.ToInt64(mask, 16);
+    return Matrix.Run(focus: true);
+}
+if (args is ["--first", var sample, var phase]) return RuntimeMeasurements.First(sample, phase);
+if (args is ["--parallel"]) return RuntimeMeasurements.ParallelThroughput();
+
 if (args is ["--cold"])
 {
     var player = new Player { Id = 1001, Name = "Beacon", Level = 7 };

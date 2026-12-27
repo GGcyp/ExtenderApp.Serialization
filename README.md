@@ -2,12 +2,14 @@
 
 支持 .NET 8 和 .NET 10 的二进制序列化库，使用 .NET 自带的 `System.Buffers`。默认入口可直接读写完整数据帧。需要独立的格式化器、版本兼容策略或资源限制时，创建专属实例。
 
-**升级提示**　`BinarySerialization.CreateDefault()` 现在写入带 `EAS!` 帧头的 V2 数据，旧程序不能直接读取。已有存档请先阅读[兼容与迁移指南](docs/versioning.md)，保留旧数据副本和原始模型。旧版构造函数 `new BinarySerialization(BinaryFormatterResolver)` 仍然读写旧格式。
+**升级提示**　`BinarySerialization.CreateDefault()` 现在写入带 `EAS!` 帧头的 V2 数据，旧程序不能直接读取。已有存档请先阅读[兼容与迁移指南](序列化库设计文档/02-实现层/版本兼容与旧存档迁移.md)，保留旧数据副本和原始模型。旧版构造函数 `new BinarySerialization(BinaryFormatterResolver)` 仍然读写旧格式。
 
-- [协议规范和固定字节样本](docs/protocol-v2.md)
-- [对象契约、自定义格式化器和运行环境](docs/formatters.md)
-- [旧数据迁移、版本匹配和指定版本写入](docs/versioning.md)
-- [性能数据、首次调用开销和复测方法](docs/performance.md)
+- [序列化库总体设计](序列化库设计文档/序列化库总体设计.md)
+- [对象契约与集合](序列化库设计文档/02-实现层/对象契约与集合.md)
+- [协议规范和固定字节样本](序列化库设计文档/02-实现层/V2二进制协议.md)
+- [自定义格式化器、注册和运行环境](序列化库设计文档/02-实现层/格式化器与注册.md)
+- [旧数据迁移、版本匹配和指定版本写入](序列化库设计文档/02-实现层/版本兼容与旧存档迁移.md)
+- [性能数据、首次调用开销和复测方法](序列化库设计文档/02-实现层/性能与复测.md)
 
 ## 构建和引用
 

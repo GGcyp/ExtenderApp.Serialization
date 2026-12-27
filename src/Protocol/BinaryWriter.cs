@@ -1,12 +1,15 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization;
 
-/// <summary>V2 值写入器。连续空间、分段输出和计数共用相同编码。</summary>
+/// <summary>
+/// V2 值写入器。连续空间、分段输出和计数共用相同编码。
+/// </summary>
 public ref struct BinaryWriter
 {
     internal static readonly UTF8Encoding Utf8 = new(false, true);
@@ -106,34 +109,115 @@ public ref struct BinaryWriter
     public void WriteUInt64(ulong value)
         => TaggedUInt(Token.Unsigned, value);
 
-    internal void WriteInt32Items(ReadOnlySpan<int> values)
+    /// <summary>
+    /// 取得内置整数的变长编码载荷，有符号数先执行 ZigZag 转换。
+    /// </summary>
+    /// <typeparam name="T">内置的 32 位或 64 位整数类型。</typeparam>
+    /// <param name="item">原始整数。</param>
+    /// <returns>不带标记的无符号载荷。</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong IntegerPayload<T>(T item)
     {
-        // 先计算真实长度，避免按最坏情况分配，且精确大小的 Span 也能写入。
-        int length = 0;
-        foreach (int item in values) length = checked(length + 1 + VarSize(ZigZag(item)));
-        var bytes = Reserve(length);
-        if (!_countOnly)
+        if (typeof(T) == typeof(int)) return ZigZag(Unsafe.As<T, int>(ref item));
+        if (typeof(T) == typeof(uint)) return Unsafe.As<T, uint>(ref item);
+        if (typeof(T) == typeof(ulong)) return Unsafe.As<T, ulong>(ref item);
+        long n = Unsafe.As<T, long>(ref item);
+        return unchecked((ulong)((n << 1) ^ (n >> 63)));
+    }
+
+    /// <summary>
+    /// 按每七位的编码分界批量计算精确长度，包含每个整数的标记。
+    /// </summary>
+    /// <typeparam name="T">内置的 32 位或 64 位整数类型。</typeparam>
+    /// <param name="values">待编码的整数序列。</param>
+    /// <returns>不含集合头的字节数。</returns>
+    private static int IntegerItemsLength<T>(ReadOnlySpan<T> values)
+    {
+        // 右移一位后可用有符号向量比较。ZigZag 的结果右移一位等于原值异或符号掩码。
+        int length = checked(values.Length * 2);
+        if (Vector.IsHardwareAccelerated && Unsafe.SizeOf<T>() == 4 &&
+            values.Length >= Vector<int>.Count && values.Length <= int.MaxValue / 6)
         {
-            int offset = 0;
-            foreach (int item in values)
+            var extra = Vector<int>.Zero;
+            do
             {
-                uint n = ZigZag(item);
-                bytes[offset++] = (byte)Token.Signed;
-                if (n < 128) bytes[offset++] = (byte)n;
-                else if (n < 16384)
-                {
-                    bytes[offset++] = (byte)(n | 128);
-                    bytes[offset++] = (byte)(n >> 7);
-                }
-                else
-                {
-                    PutVarUInt(bytes[offset..], n);
-                    offset += VarSize(n);
-                }
+                var items = Vector.LoadUnsafe(ref Unsafe.As<T, int>(ref MemoryMarshal.GetReference(values)));
+                var magnitude = typeof(T) == typeof(int) ? items ^ (items >> 31) : items >>> 1;
+                // 比较成立时对应通道为 -1，每超过一个七位分界就多占一字节。
+                extra -= Vector.GreaterThan(magnitude, new Vector<int>((1 << 6) - 1));
+                extra -= Vector.GreaterThan(magnitude, new Vector<int>((1 << 13) - 1));
+                extra -= Vector.GreaterThan(magnitude, new Vector<int>((1 << 20) - 1));
+                extra -= Vector.GreaterThan(magnitude, new Vector<int>((1 << 27) - 1));
+                values = values[Vector<int>.Count..];
             }
-            if (offset != length) throw new InvalidOperationException("编码期间整数集合发生变化。");
+            while (values.Length >= Vector<int>.Count);
+            length += Vector.Sum(extra);
         }
-        Commit(length);
+        else if (Vector.IsHardwareAccelerated && Unsafe.SizeOf<T>() == 8 &&
+            values.Length >= Vector<long>.Count && values.Length <= int.MaxValue / 11)
+        {
+            var extra = Vector<long>.Zero;
+            do
+            {
+                var items = Vector.LoadUnsafe(ref Unsafe.As<T, long>(ref MemoryMarshal.GetReference(values)));
+                // 用负数比较生成符号掩码，避免不支持 64 位算术右移的平台逐项模拟。
+                var magnitude = typeof(T) == typeof(long) ? items ^ Vector.LessThan(items, Vector<long>.Zero) : items >>> 1;
+                extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 6) - 1));
+                var wide = Vector.GreaterThan(magnitude, new Vector<long>((1L << 13) - 1));
+                if (wide != Vector<long>.Zero)
+                {
+                    extra -= wide;
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 20) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 27) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 34) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 41) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 48) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 55) - 1));
+                    extra -= Vector.GreaterThan(magnitude, new Vector<long>((1L << 62) - 1));
+                }
+                values = values[Vector<long>.Count..];
+            }
+            while (values.Length >= Vector<long>.Count);
+            length += (int)Vector.Sum(extra);
+        }
+        foreach (T item in values) length = checked(length + (VarSize(IntegerPayload(item)) - 1));
+        return length;
+    }
+
+    /// <summary>
+    /// 写入内置整数集合。在已有空间和载荷限额均充足时直接单遍编码。
+    /// </summary>
+    /// <typeparam name="T">由集合格式化器确认的内置 32 位或 64 位整数类型。</typeparam>
+    /// <param name="values">按集合顺序排列的整数。</param>
+    internal void WriteIntegerItems<T>(ReadOnlySpan<T> values)
+    {
+        // 每项包含一个标记和最多五个或十个编码字节。池化输出只按实际长度租用空间。
+        int width = Unsafe.SizeOf<T>() == 4 ? 6 : 11;
+        byte token = (byte)(typeof(T) == typeof(int) || typeof(T) == typeof(long) ? Token.Signed : Token.Unsigned);
+        bool direct = _output is null && !_countOnly &&
+            values.Length <= (Math.Min(_span.Length, _context.Options.MaxPayloadBytes) - Written) / width;
+        int length = direct ? values.Length * width : IntegerItemsLength(values);
+        var bytes = Reserve(length);
+        if (_countOnly)
+        {
+            Commit(length);
+            return;
+        }
+
+        int offset = 0;
+        foreach (T item in values)
+        {
+            ulong n = IntegerPayload(item);
+            bytes[offset++] = token;
+            while (n >= 128)
+            {
+                bytes[offset++] = (byte)(n | 128);
+                n >>= 7;
+            }
+            bytes[offset++] = (byte)n;
+        }
+        if (!direct && offset != length) throw new InvalidOperationException("编码期间整数集合发生变化。");
+        Commit(offset);
     }
 
     public void WriteSingle(float value)
@@ -167,6 +251,16 @@ public ref struct BinaryWriter
         var span = Reserve(length);
         if (!_countOnly) Utf8.GetBytes(value, span);
         Commit(length);
+    }
+
+    /// <summary>
+    /// 按字符串协议写入内置格式化器生成的 UTF-8 文本。
+    /// </summary>
+    /// <param name="value">已经格式化的有效 UTF-8 字节。</param>
+    internal void WriteUtf8String(scoped ReadOnlySpan<byte> value)
+    {
+        TaggedUInt(Token.String, (uint)value.Length);
+        Raw(value);
     }
 
     public void WriteBytes(scoped ReadOnlySpan<byte> value)

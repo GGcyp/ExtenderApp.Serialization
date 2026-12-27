@@ -3,6 +3,9 @@ using System.Net;
 
 namespace ExtenderApp.Serialization.Tests;
 
+/// <summary>
+/// 验证协议编码、读取边界和失败时的游标位置。
+/// </summary>
 public class ProtocolTests
 {
     private static T RoundTrip<T>(T value)
@@ -167,6 +170,81 @@ public class ProtocolTests
         try { BinarySerializer.Deserialize<int[]>(ref reader); Assert.Fail("应拒绝非法整数"); }
         catch (InvalidDataException) { Assert.Equal(0, reader.Consumed); }
     }
+
+    #region 分段整数集合
+
+    /// <summary>
+    /// 验证各类整数在标记、变长载荷及相邻集合边界处的分段读取。
+    /// </summary>
+    [Fact]
+    public void SegmentedIntegersRespectCollectionAndFrameBoundaries()
+    {
+        CheckIntegerSplits<int>([0, -1, 63, -65, 8192, int.MinValue, int.MaxValue, 1]);
+        CheckIntegerSplits<uint>([0, 127, 128, 16383, 16384, uint.MaxValue, 1]);
+        CheckIntegerSplits<long>([0, -64, 64, -8193, 1L << 35, long.MinValue, long.MaxValue, -1]);
+        CheckIntegerSplits<ulong>([0, 127, 128, 1UL << 28, 1UL << 56, ulong.MaxValue, 1]);
+    }
+
+    /// <summary>
+    /// 检查每个切点两侧的集合内容以及紧随其后的下一帧。
+    /// </summary>
+    /// <typeparam name="T">内置整数类型。</typeparam>
+    /// <param name="values">第一组元素。</param>
+    private static void CheckIntegerSplits<T>(T[] values)
+    {
+        T[] reversed = values.Reverse().ToArray();
+        byte[] frame = BinarySerializer.Serialize(new[] { values, reversed });
+        byte[] data = [0, .. frame, .. BinarySerializer.Serialize(42)];
+        for (int i = 1; i <= frame.Length; i++)
+        {
+            var head = new Segment(data.AsMemory(0, i));
+            var tail = head.Append(default).Append(data.AsMemory(i));
+            var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(head, 0, tail, tail.Memory.Length));
+            reader.Advance(1);
+            var copy = BinarySerializer.Deserialize<T[][]>(ref reader);
+            Assert.Equal(2, copy.Length);
+            Assert.Equal(values, copy[0]);
+            Assert.Equal(reversed, copy[1]);
+            Assert.Equal(1 + frame.Length, reader.Consumed);
+            Assert.Equal(42, BinarySerializer.Deserialize<int>(ref reader));
+            Assert.True(reader.End);
+        }
+    }
+
+    /// <summary>
+    /// 验证已读多个整数后遇到错误时，不能借用下一帧的字节或提交局部游标。
+    /// </summary>
+    /// <param name="last">末项的非法编码。</param>
+    [Theory]
+    [InlineData("03")]
+    [InlineData("0380")]
+    [InlineData("038000")]
+    [InlineData("03808000")]
+    [InlineData("038080808010")]
+    [InlineData("03FFFFFFFFFFFFFFFFFF02")]
+    [InlineData("0401")]
+    public void MalformedIntegerAfterBatchPreservesCursor(string last)
+    {
+        byte[] frame = [.. new byte[Frame.Size], 9, 4, 3, 0, 3, 128, 1, 3, 2, .. Convert.FromHexString(last)];
+        Frame.Write(frame, frame.Length - Frame.Size);
+        var expected = Assert.Throws<InvalidDataException>(() => BinarySerializer.Deserialize<int[]>(frame));
+        byte[] data = [0, .. frame, .. BinarySerializer.Serialize(42)];
+        for (int i = Frame.Size + 2; i <= frame.Length; i++)
+        {
+            var head = new Segment(data.AsMemory(0, i));
+            var tail = head.Append(data.AsMemory(i));
+            var reader = new SequenceReader<byte>(new ReadOnlySequence<byte>(head, 0, tail, tail.Memory.Length));
+            reader.Advance(1);
+            try { BinarySerializer.Deserialize<int[]>(ref reader); Assert.Fail("应拒绝非法整数"); }
+            catch (InvalidDataException ex) { Assert.Equal(expected.Message, ex.Message); }
+            Assert.Equal(1, reader.Consumed);
+            reader.Advance(frame.Length);
+            Assert.Equal(42, BinarySerializer.Deserialize<int>(ref reader));
+            Assert.True(reader.End);
+        }
+    }
+
+    #endregion
 
     [Fact]
     public void AllSegmentBoundariesAndConcatenatedFrames()

@@ -228,6 +228,12 @@ public sealed class BinarySerialization
         return result;
     }
 
+    /// <summary>
+    /// 使用读取器副本解码一帧，仅在帧内数据恰好读完后提交位置。
+    /// </summary>
+    /// <typeparam name="T">要还原的根类型。</typeparam>
+    /// <param name="reader">指向帧头的序列读取器，失败时保持原位置。</param>
+    /// <returns>解码后的根值。</returns>
     public T Deserialize<T>(ref SequenceReader<byte> reader)
     {
         if (_context is null) return _legacy!.GetFormatter<T>().Deserialize(ref reader);
@@ -236,9 +242,21 @@ public sealed class BinarySerialization
         reader.TryCopyTo(header);
         int size = Frame.Read(header, _context.Options.MaxPayloadBytes);
         if (reader.Remaining - Frame.Size < size) throw new EndOfStreamException("帧尚未接收完整。");
-        var body = new BinaryReader(_context, reader.Sequence.Slice(reader.Sequence.GetPosition(Frame.Size, reader.Position), size));
+        var cursor = reader;
+        cursor.Advance(Frame.Size);
+        if (cursor.UnreadSpan.Length >= size)
+        {
+            var contiguous = new BinaryReader(_context, cursor.UnreadSpan[..size]);
+            var value = Decode<T>(ref contiguous);
+            cursor.Advance(size);
+            reader = cursor;
+            return value;
+        }
+
+        // 直接沿用解码游标，避免为切片和提交位置分别遍历整条分段链。
+        var body = new BinaryReader(_context, cursor, size);
         var result = Decode<T>(ref body);
-        reader.Advance(size + Frame.Size);
+        reader = body.SequenceCursor;
         return result;
     }
 

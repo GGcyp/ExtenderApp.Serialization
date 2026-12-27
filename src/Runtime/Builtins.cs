@@ -1,5 +1,8 @@
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization;
@@ -75,7 +78,7 @@ internal static class Builtins
             try { return new decimal(parts); }
             catch (ArgumentException e) { throw new InvalidDataException("无效 decimal。", e); }
         });
-        Add<Version?>((ref BinaryWriter w, Version? v) => w.WriteString(v?.ToString()), (ref BinaryReader r) =>
+        Add<Version?>(WriteVersion, (ref BinaryReader r) =>
             r.ReadString() is not { } s ? null : Version.TryParse(s, out var v) ? v : throw new InvalidDataException());
         Add<Uri?>((ref BinaryWriter w, Uri? v) =>
         {
@@ -95,10 +98,60 @@ internal static class Builtins
             r.ReadString() is not { } s ? null : Uri.TryCreate(s, UriKind.RelativeOrAbsolute, out var v) ? v : throw new InvalidDataException());
         Add<IPAddress?>((ref BinaryWriter w, IPAddress? v) => w.WriteString(v?.ToString()), (ref BinaryReader r) =>
             r.ReadString() is not { } s ? null : IPAddress.TryParse(s, out var v) ? v : throw new InvalidDataException());
-        Add<IPEndPoint?>((ref BinaryWriter w, IPEndPoint? v) => w.WriteString(v?.ToString()), (ref BinaryReader r) =>
+        Add<IPEndPoint?>(WriteEndPoint, (ref BinaryReader r) =>
             r.ReadString() is not { } s ? null : IPEndPoint.TryParse(s, out var v) ? v : throw new InvalidDataException());
         return result;
     }
+
+    #region 文本标量写入
+
+    /// <summary>
+    /// 将版本号的实际分量直接格式化为 UTF-8，保留未指定的构建号和修订号。
+    /// </summary>
+    /// <param name="writer">当前帧的写入器或长度计数器。</param>
+    /// <param name="value">待写入的版本号，允许为空。</param>
+    private static void WriteVersion(ref BinaryWriter writer, Version? value)
+    {
+        if (value is null) { writer.WriteNil(); return; }
+
+        // 四个非负 Int32 分量各最多十位，分隔符占三字节。
+        Span<byte> text = stackalloc byte[43];
+        if (!value.TryFormat(text, out int length)) throw new InvalidOperationException("版本号格式化失败。");
+        writer.WriteUtf8String(text[..length]);
+    }
+
+    /// <summary>
+    /// 直接写入 IP 端点文本，保留 IPv6 方括号、作用域和派生类型的格式化行为。
+    /// </summary>
+    /// <param name="writer">当前帧的写入器或长度计数器。</param>
+    /// <param name="value">待写入的 IP 端点，允许为空。</param>
+    private static void WriteEndPoint(ref BinaryWriter writer, IPEndPoint? value)
+    {
+        if (value is null) { writer.WriteNil(); return; }
+
+        var address = value.Address;
+        // 框架的只读地址常量使用 IPAddress 的内部派生类型。
+        if (value.GetType() != typeof(IPEndPoint) ||
+            (address.GetType() != typeof(IPAddress) && address.GetType() != IPAddress.Any.GetType()))
+        {
+            writer.WriteString(value.ToString());
+            return;
+        }
+
+        // 地址最多 45 字节，作用域最多 11 字节，方括号、冒号和端口最多 8 字节。
+        Span<byte> text = stackalloc byte[64];
+        bool ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
+        int length = 0;
+        if (ipv6) text[length++] = (byte)'[';
+        if (!address.TryFormat(text[length..], out int written)) throw new InvalidOperationException("IP 地址格式化失败。");
+        length += written;
+        if (ipv6) text[length++] = (byte)']';
+        text[length++] = (byte)':';
+        if (!Utf8Formatter.TryFormat(value.Port, text[length..], out written)) throw new InvalidOperationException("端口格式化失败。");
+        writer.WriteUtf8String(text[..(length + written)]);
+    }
+
+    #endregion
 
     internal static IBinaryFormatter<T> Create<T>(SerializationContext context)
     {
@@ -143,21 +196,58 @@ internal sealed class OptionalCodec<T> : IBinaryFormatter<T?> where T : struct
     public T? Deserialize(ref BinaryReader reader) => reader.TryReadNil() ? null : reader.Read<T>();
 }
 
+/// <summary>
+/// 按枚举底层整数的符号和宽度读写 V2 值，保留未命名的枚举值。
+/// </summary>
+/// <typeparam name="T">已由内置格式化器入口确认的枚举类型。</typeparam>
 internal sealed class EnumCodec<T> : IBinaryFormatter<T>
 {
-    private static readonly Type Underlying = Enum.GetUnderlyingType(typeof(T));
-    private static readonly bool Signed = Type.GetTypeCode(Underlying) is
-        TypeCode.SByte or TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64;
+    /// <summary>
+    /// 枚举底层的整数类型，决定同宽重解释所使用的数值类型。
+    /// </summary>
+    private static readonly TypeCode Code = Type.GetTypeCode(Enum.GetUnderlyingType(typeof(T)));
 
+    /// <summary>
+    /// 直接读取枚举的底层数值，按原有有符号或无符号标记写入。
+    /// </summary>
+    /// <param name="writer">载荷写入器。</param>
+    /// <param name="value">待写入的枚举值。</param>
     public void Serialize(ref BinaryWriter writer, T value)
     {
-        if (Signed) writer.WriteInt64(Convert.ToInt64(value));
-        else writer.WriteUInt64(Convert.ToUInt64(value));
+        switch (Code)
+        {
+            case TypeCode.SByte: writer.WriteInt32(Unsafe.As<T, sbyte>(ref value)); break;
+            case TypeCode.Byte: writer.WriteUInt32(Unsafe.As<T, byte>(ref value)); break;
+            case TypeCode.Int16: writer.WriteInt32(Unsafe.As<T, short>(ref value)); break;
+            case TypeCode.UInt16: writer.WriteUInt32(Unsafe.As<T, ushort>(ref value)); break;
+            case TypeCode.Int32: writer.WriteInt32(Unsafe.As<T, int>(ref value)); break;
+            case TypeCode.UInt32: writer.WriteUInt32(Unsafe.As<T, uint>(ref value)); break;
+            case TypeCode.Int64: writer.WriteInt64(Unsafe.As<T, long>(ref value)); break;
+            case TypeCode.UInt64: writer.WriteUInt64(Unsafe.As<T, ulong>(ref value)); break;
+            default: throw new NotSupportedException($"不支持的枚举底层类型：{Code}。");
+        }
     }
 
+    /// <summary>
+    /// 按底层类型检查整数范围，并直接填充同宽的枚举值。
+    /// </summary>
+    /// <param name="reader">载荷读取器。</param>
+    /// <returns>还原的枚举值。</returns>
     public T Deserialize(ref BinaryReader reader)
     {
-        object value = Signed ? (object)reader.ReadInt64() : reader.ReadUInt64();
-        return (T)Enum.ToObject(typeof(T), Convert.ChangeType(value, Underlying));
+        T value = default!;
+        switch (Code)
+        {
+            case TypeCode.SByte: Unsafe.As<T, sbyte>(ref value) = checked((sbyte)reader.ReadInt32()); break;
+            case TypeCode.Byte: Unsafe.As<T, byte>(ref value) = checked((byte)reader.ReadUInt32()); break;
+            case TypeCode.Int16: Unsafe.As<T, short>(ref value) = checked((short)reader.ReadInt32()); break;
+            case TypeCode.UInt16: Unsafe.As<T, ushort>(ref value) = checked((ushort)reader.ReadUInt32()); break;
+            case TypeCode.Int32: Unsafe.As<T, int>(ref value) = reader.ReadInt32(); break;
+            case TypeCode.UInt32: Unsafe.As<T, uint>(ref value) = reader.ReadUInt32(); break;
+            case TypeCode.Int64: Unsafe.As<T, long>(ref value) = reader.ReadInt64(); break;
+            case TypeCode.UInt64: Unsafe.As<T, ulong>(ref value) = reader.ReadUInt64(); break;
+            default: throw new NotSupportedException($"不支持的枚举底层类型：{Code}。");
+        }
+        return value;
     }
 }
