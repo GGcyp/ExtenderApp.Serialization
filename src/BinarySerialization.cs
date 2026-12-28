@@ -194,6 +194,62 @@ public sealed class BinarySerialization
         }
     }
 
+    /// <summary>
+    /// 完整读取一份 V2 数据，返回根类型迁移前的源结构版本。
+    /// </summary>
+    /// <typeparam name="T">目标根类型。</typeparam>
+    /// <param name="data">恰好包含一个完整帧的数据。</param>
+    /// <param name="sourceVersion">成功时为帧内根版本，无版本或读取失败时为空。</param>
+    /// <returns>已按当前结构还原的值。</returns>
+    public T Deserialize<T>(ReadOnlySpan<byte> data, out int? sourceVersion)
+    {
+        sourceVersion = null;
+        if (_context is null) throw new NotSupportedException("旧协议没有 V2 根版本。");
+        int length = Frame.Read(data, _context.Options.MaxPayloadBytes);
+        if (data.Length - Frame.Size < length) throw new EndOfStreamException("帧尚未接收完整。");
+        if (data.Length - Frame.Size != length) throw new InvalidDataException("单个值之后存在多余数据。");
+        var body = new BinaryReader(_context, data[Frame.Size..]);
+        var value = Decode<T>(ref body);
+        if (body.RootVersion > 0) sourceVersion = body.RootVersion;
+        return value;
+    }
+
+    /// <summary>
+    /// 仅在完整消费分段输入中的唯一合法帧后交付源版本。
+    /// </summary>
+    /// <typeparam name="T">目标根类型。</typeparam>
+    /// <param name="data">单个连续或分段帧。</param>
+    /// <param name="sourceVersion">源根版本，无版本或读取失败时为空。</param>
+    /// <returns>迁移后的业务值。</returns>
+    public T Deserialize<T>(ReadOnlySequence<byte> data, out int? sourceVersion)
+    {
+        sourceVersion = null;
+        if (data.IsSingleSegment) return Deserialize<T>(data.FirstSpan, out sourceVersion);
+        if (_context is null) throw new NotSupportedException("旧协议没有 V2 根版本。");
+        var cursor = new SequenceReader<byte>(data);
+        var value = ReadFrame<T>(ref cursor, out int version);
+        if (!cursor.End) throw new InvalidDataException("单个值之后存在多余数据。");
+        if (version > 0) sourceVersion = version;
+        return value;
+    }
+
+    /// <summary>
+    /// 直接将单个 V2 字节串根值读入可复用缓冲区。
+    /// </summary>
+    /// <param name="data">完整帧。</param>
+    /// <param name="destination">调用方拥有的可写内存。</param>
+    /// <returns>有效字节长度。</returns>
+    public int DeserializeBytes(ReadOnlySpan<byte> data, Span<byte> destination)
+    {
+        if (_context is null) throw new NotSupportedException("仅支持 V2 帧。");
+        int length = Frame.Read(data, _context.Options.MaxPayloadBytes);
+        if (data.Length - Frame.Size != length) throw new InvalidDataException("需要单个完整帧。");
+        var body = new BinaryReader(_context, data[Frame.Size..]);
+        int count = body.ReadBytesTo(destination);
+        if (body.Remaining != 0) throw new InvalidDataException("帧内存在未消费数据。");
+        return count;
+    }
+
     public T Deserialize<T>(ReadOnlySpan<byte> data)
     {
         if (_context is null) return DeserializeLegacy<T>(data);
@@ -237,10 +293,22 @@ public sealed class BinarySerialization
     public T Deserialize<T>(ref SequenceReader<byte> reader)
     {
         if (_context is null) return _legacy!.GetFormatter<T>().Deserialize(ref reader);
+        return ReadFrame<T>(ref reader, out _);
+    }
+
+    /// <summary>
+    /// 读取一帧并提交游标及根版本。
+    /// </summary>
+    /// <typeparam name="T">目标根类型。</typeparam>
+    /// <param name="reader">帧读取位置。</param>
+    /// <param name="version">编码中的根版本，无版本时为零。</param>
+    /// <returns>解码的根对象。</returns>
+    private T ReadFrame<T>(ref SequenceReader<byte> reader, out int version)
+    {
         if (reader.Remaining < Frame.Size) throw new EndOfStreamException("帧头不完整。");
         Span<byte> header = stackalloc byte[Frame.Size];
         reader.TryCopyTo(header);
-        int size = Frame.Read(header, _context.Options.MaxPayloadBytes);
+        int size = Frame.Read(header, _context!.Options.MaxPayloadBytes);
         if (reader.Remaining - Frame.Size < size) throw new EndOfStreamException("帧尚未接收完整。");
         var cursor = reader;
         cursor.Advance(Frame.Size);
@@ -248,6 +316,7 @@ public sealed class BinarySerialization
         {
             var contiguous = new BinaryReader(_context, cursor.UnreadSpan[..size]);
             var value = Decode<T>(ref contiguous);
+            version = contiguous.RootVersion;
             cursor.Advance(size);
             reader = cursor;
             return value;
@@ -256,6 +325,7 @@ public sealed class BinarySerialization
         // 直接沿用解码游标，避免为切片和提交位置分别遍历整条分段链。
         var body = new BinaryReader(_context, cursor, size);
         var result = Decode<T>(ref body);
+        version = body.RootVersion;
         reader = body.SequenceCursor;
         return result;
     }

@@ -25,6 +25,11 @@ public ref struct BinaryReader
     public int Version { get; internal set; }
 
     /// <summary>
+    /// 当前帧迁移前的根版本，未编码版本时为零。
+    /// </summary>
+    internal int RootVersion { get; private set; }
+
+    /// <summary>
     /// 当前帧尚未读取的字节数，不包括后续帧。
     /// </summary>
     public int Remaining => _frameEnd == 0 ? _span.Length : (int)(_frameEnd - _sequence.Consumed);
@@ -537,6 +542,39 @@ public ref struct BinaryReader
         Copy(destination);
     }
 
+    /// <summary>
+    /// 将非空字节字段直接读到调用方管理的容量内，返回实际长度。
+    /// </summary>
+    /// <param name="destination">调用方提供的目标空间，可大于实际内容。</param>
+    /// <returns>写入的字节数。</returns>
+    public int ReadBytesTo(scoped Span<byte> destination)
+    {
+        Expect(Token.Bytes);
+        int length = LengthAfterPrefix();
+        if (length > destination.Length) throw new ArgumentException("目标缓冲区不足。", nameof(destination));
+        Copy(destination[..length]);
+        return length;
+    }
+
+    /// <summary>
+    /// 读取字节字段，先校验长度边界，再向调用方申请空间。
+    /// </summary>
+    /// <param name="destination">管理缓冲区所有权的写入器。</param>
+    /// <param name="maxLength">允许读取的最大字节数。</param>
+    /// <returns>提交的字节数。</returns>
+    public int ReadBytesTo(IBufferWriter<byte> destination, int maxLength)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxLength);
+        Expect(Token.Bytes);
+        int length = LengthAfterPrefix();
+        if (length > maxLength) throw new InvalidDataException("字节字段超过允许长度。");
+        if (length == 0) return 0;
+        Copy(destination.GetSpan(length)[..length]);
+        destination.Advance(length);
+        return length;
+    }
+
     public int ReadArrayHeader() => Header(Token.Array);
     public int ReadMapHeader() => Header(Token.Map);
     public int ReadObjectHeader(BinaryLayout layout = BinaryLayout.Tagged)
@@ -562,10 +600,16 @@ public ref struct BinaryReader
         return id > 0 ? id : throw new InvalidDataException("编号必须大于零。");
     }
 
+    /// <summary>
+    /// 读取版本包装，独立嵌套值不改变根版本。
+    /// </summary>
+    /// <returns>当前值在帧内声明的版本。</returns>
     internal int ReadVersion()
     {
         Expect(Token.Versioned);
-        return ReadFieldId();
+        int version = ReadFieldId();
+        if (_depth == 1) RootVersion = version;
+        return version;
     }
 
     internal readonly void CheckDepth()
