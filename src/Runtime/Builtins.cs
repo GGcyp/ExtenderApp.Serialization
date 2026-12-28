@@ -7,6 +7,9 @@ using ExtenderApp.Serialization.Contracts;
 
 namespace ExtenderApp.Serialization;
 
+/// <summary>
+/// 提供 V2 内置标量的读写实现，并按声明类型创建格式化器。
+/// </summary>
 internal static class Builtins
 {
     private delegate void Write<T>(ref BinaryWriter w, T value);
@@ -20,6 +23,10 @@ internal static class Builtins
 
     private static readonly Dictionary<Type, object> Scalars = CreateScalars();
 
+    /// <summary>
+    /// 创建 V2 内置标量的读写映射。
+    /// </summary>
+    /// <returns>以声明类型为键的标量格式化器表。</returns>
     private static Dictionary<Type, object> CreateScalars()
     {
         var result = new Dictionary<Type, object>();
@@ -52,6 +59,36 @@ internal static class Builtins
             {
                 try { return DateTime.FromBinary(r.ReadInt64()); }
                 catch (ArgumentException e) { throw new InvalidDataException("日期无效。", e); }
+            });
+        Add<DateTimeOffset>((ref BinaryWriter w, DateTimeOffset v) =>
+        {
+            w.WriteArrayHeader(2);
+            w.WriteInt64(v.UtcTicks);
+            w.WriteInt32((int)(v.Offset.Ticks / TimeSpan.TicksPerMinute));
+        }, (ref BinaryReader r) =>
+        {
+            if (r.ReadArrayHeader() != 2) throw new InvalidDataException("DateTimeOffset 需要 UTC 刻度和偏移分钟数。");
+            long utcTicks = r.ReadInt64();
+            int minutes = r.ReadInt32();
+            if (minutes is < -840 or > 840) throw new InvalidDataException("时间偏移量超出正负 14 小时。");
+            try
+            {
+                var offset = TimeSpan.FromTicks(minutes * TimeSpan.TicksPerMinute);
+                return new DateTimeOffset(utcTicks, TimeSpan.Zero).ToOffset(offset);
+            }
+            catch (ArgumentException e) { throw new InvalidDataException("带偏移量的日期时间无效。", e); }
+        });
+        Add<DateOnly>((ref BinaryWriter w, DateOnly v) => w.WriteInt32(v.DayNumber),
+            (ref BinaryReader r) =>
+            {
+                try { return DateOnly.FromDayNumber(r.ReadInt32()); }
+                catch (ArgumentOutOfRangeException e) { throw new InvalidDataException("日期天数无效。", e); }
+            });
+        Add<TimeOnly>((ref BinaryWriter w, TimeOnly v) => w.WriteInt64(v.Ticks),
+            (ref BinaryReader r) =>
+            {
+                try { return new TimeOnly(r.ReadInt64()); }
+                catch (ArgumentOutOfRangeException e) { throw new InvalidDataException("日内时间刻度无效。", e); }
             });
         Add<Guid>((ref BinaryWriter w, Guid v) =>
         {

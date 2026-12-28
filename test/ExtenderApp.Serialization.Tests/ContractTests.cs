@@ -35,6 +35,24 @@ public class ContractTests
         [BinaryMember(2)] public int Level { get; set; }
     }
 
+    /// <summary>
+    /// 验证旧契约跳过新增的三种时间字段后仍能读取等级。
+    /// </summary>
+    [Fact]
+    public void TaggedOldContractSkipsV2TemporalFields()
+    {
+        var frame = Convert.FromHexString(
+            "454153210200000000170B05" +
+            "010302" +             // Id = 1
+            "030902030203B205" +   // DateTimeOffset
+            "04038001" +           // DateOnly
+            "050302" +             // TimeOnly
+            "020354");             // Level = 42
+
+        var item = BinarySerializer.Deserialize<Old>(frame);
+        Assert.Equal((1, 42), (item.Id, item.Level));
+    }
+
     private class New
     {
         [BinaryMember(2)] public int Rank { get; set; }
